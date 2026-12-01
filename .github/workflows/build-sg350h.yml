@@ -113,7 +113,7 @@ jobs:
           } > .config
           if [ -n "${EXTRA}" ]; then printf '%s\n' "${EXTRA}" | tr ';' '\n' >> .config; fi
           make defconfig
-          grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
+          grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y|CONFIG_PACKAGE_(kmod-fs-|kmod-npu|tailscale|filebrowser|luci-app-prism|luci-app-fwupdate|luci-app-ttyd|luci-app-wol|luci-theme)" .config || true
 
       - name: 预下载源码包
         run: make download -j"$(nproc)" || make download -j1
