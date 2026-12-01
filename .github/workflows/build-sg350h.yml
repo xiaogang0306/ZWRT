@@ -111,7 +111,7 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
             echo "CONFIG_CCACHE=y"
           } > .config
-          if [ -n "${EXTRA}" ]; then printf '%s\n' "${EXTRA}" >> .config; fi
+          if [ -n "${EXTRA}" ]; then printf '%s\n' "${EXTRA}" | tr ';' '\n' >> .config; fi
           make defconfig
           grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
 
