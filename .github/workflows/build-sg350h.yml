@@ -1,11 +1,9 @@
 name: Build and Release ImmortalWrt (ZTE SG350H)
 
 on:
-  push:
-    branches:
-      - master
-    tags:
-      - 'v*'
+  schedule:
+    # 每天凌晨 0 点（UTC+8 换算为 UTC 16:00）检查上游更新
+    - cron: '0 16 * * *'
   workflow_dispatch:
     inputs:
       device:
@@ -29,16 +27,103 @@ permissions:
   contents: write
 
 concurrency:
-  group: immortalwrt-${{ github.ref }}
+  group: immortalwrt-release
   cancel-in-progress: false
 
+env:
+  UPSTREAM_REPO: fxfall/ZWRT
+  UPSTREAM_BRANCH: master
+  FORK_BRANCH: master
+  BASE_VERSION: v1.4.1
+  # 固定选装插件；上游同步后仍然保留在 fork 编译配置里
+  SELECTED_PACKAGES: >-
+    luci-app-prism
+    luci-app-fwupdate
+    luci-theme-aerowrt
+    tailscale
+    kmod-fs-ntfs3
+    kmod-fs-exfat
+    luci-app-ttyd
+    luci-app-filebrowser
+    filebrowser
+    luci-app-wol
+
 jobs:
+  sync-upstream:
+    name: 同步上游并判断是否需要编译
+    runs-on: ubuntu-24.04
+    outputs:
+      need-build: ${{ steps.sync.outputs.need-build }}
+      version-tag: ${{ steps.sync.outputs.version-tag }}
+      commit-sha: ${{ steps.sync.outputs.commit-sha }}
+    steps:
+      - name: 检出 fork 仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 配置上游远程并同步到 fork
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --tags origin
+          git fetch upstream "${UPSTREAM_BRANCH}"
+
+          fork_sha="$(git rev-parse HEAD)"
+          upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          echo "fork_sha=${fork_sha}"
+          echo "upstream_sha=${upstream_sha}"
+
+          if [ "${fork_sha}" = "${upstream_sha}" ]; then
+            echo "need-build=false" >> "$GITHUB_OUTPUT"
+            echo "version-tag=" >> "$GITHUB_OUTPUT"
+            echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
+            echo "上游与 fork 当前一致，本次不编译。"
+            exit 0
+          fi
+
+          # fork 保留自身插件配置；这里只把上游合入 fork 分支。
+          # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
+          git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+          git push origin "HEAD:${FORK_BRANCH}"
+
+          new_sha="$(git rev-parse HEAD)"
+          echo "new_sha=${new_sha}"
+
+          # 自动递增最后一位版本号：v1.4.1 -> v1.4.2 ...
+          existing_tags="$(git tag -l 'v1.4.*' | sort -V || true)"
+          if [ -z "${existing_tags}" ]; then
+            next_version="${BASE_VERSION}"
+          else
+            latest_tag="$(printf '%s\n' "${existing_tags}" | tail -n 1)"
+            base="${latest_tag#v}"
+            IFS='.' read -r major minor patch <<< "${base}"
+            patch=$((patch + 1))
+            next_version="v${major}.${minor}.${patch}"
+          fi
+
+          echo "need-build=true" >> "$GITHUB_OUTPUT"
+          echo "version-tag=${next_version}" >> "$GITHUB_OUTPUT"
+          echo "commit-sha=${new_sha::7}" >> "$GITHUB_OUTPUT"
+
   build:
+    name: 编译 SG350H 固件并发布 Release
+    needs: sync-upstream
+    if: needs.sync-upstream.outputs.need-build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
       DEVICE: ${{ github.event.inputs.device || 'star_sg350h' }}
       EXTRA: ${{ github.event.inputs.extra_config || '' }}
+      RELEASE_TAG: ${{ needs.sync-upstream.outputs.version-tag }}
+      COMMIT_SHA: ${{ needs.sync-upstream.outputs.commit-sha }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -106,8 +191,10 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 生成 .config
+      - name: 生成 .config 并写入固定插件
+        shell: bash
         run: |
+          set -euo pipefail
           {
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
@@ -116,9 +203,22 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
             echo "CONFIG_CCACHE=y"
           } > .config
-          if [ -n "${EXTRA}" ]; then printf '%s\n' "${EXTRA}" | tr ';' '\n' >> .config; fi
+
+          # 固定选装包转换成 CONFIG_PACKAGE_<package>=y
+          for pkg in ${SELECTED_PACKAGES}; do
+            echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+          done
+
+          if [ -n "${EXTRA}" ]; then
+            printf '%s\n' "${EXTRA}" | tr ';' '\n' >> .config
+          fi
+
           make defconfig
-          grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y|CONFIG_PACKAGE_(kmod-fs-|kmod-npu|tailscale|filebrowser|luci-app-prism|luci-app-fwupdate|luci-app-ttyd|luci-app-wol|luci-theme)" .config || true
+
+          echo "==== 本次选中的插件落地情况 ===="
+          grep -E "CONFIG_PACKAGE_(${SELECTED_PACKAGES// /|})=y" .config || true
+          echo "==== 目标机型配置 ===="
+          grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
 
       - name: 预下载源码包
         run: make download -j"$(nproc)" || make download -j1
@@ -155,25 +255,26 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 解析 Release 版本号
-        id: version
+      - name: 创建并推送版本 tag
         if: success()
         env:
-          BASE_VERSION: v1.4.1
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          short_sha="${GITHUB_SHA::7}"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            tag="${GITHUB_REF#refs/tags/}"
-            prerelease="false"
-          else
-            tag="${BASE_VERSION}-${GITHUB_RUN_NUMBER}-${short_sha}"
-            prerelease="true"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "缺少 Release tag，终止发布。"
+            exit 1
           fi
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
-          echo "commit=${short_sha}" >> "$GITHUB_OUTPUT"
+
+          # 若 tag 已存在则不重复创建；正常递增逻辑下首次应为 v1.4.1。
+          if ! git rev-parse "${RELEASE_TAG}" >/dev/null 2>&1; then
+            git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"
+            git push origin "${RELEASE_TAG}"
+          fi
 
       - name: 发布 GitHub Release
         if: success()
@@ -182,20 +283,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          PRERELEASE="${{ steps.version.outputs.prerelease }}"
-          SHA="${{ steps.version.outputs.commit }}"
           NOTES=$(printf '%s\n' \
-            "Build run #${GITHUB_RUN_NUMBER} (${SHA}) for ${DEVICE}." \
+            "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE}." \
+            "" \
+            "固定选装插件：" \
+            "${SELECTED_PACKAGES}" \
             "" \
             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。" \
             "- initramfs-factory / itb：首次安装或救砖使用，常规升级不要刷。")
-          RELEASE_ARGS=(out/* --title "$TAG" --notes "$NOTES")
-          if [ "$PRERELEASE" = "true" ]; then
-            RELEASE_ARGS+=(--prerelease)
-          fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/* --clobber
+          RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" out/* --clobber
           else
-            gh release create "$TAG" "${RELEASE_ARGS[@]}"
+            gh release create "${RELEASE_TAG}" "${RELEASE_ARGS[@]}"
           fi
