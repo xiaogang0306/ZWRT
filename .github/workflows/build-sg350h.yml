@@ -46,7 +46,9 @@ env:
   # r45 的 Cortex-A53 APK 资产名不带架构后缀；控制信息内 arch 仍为 aarch64_cortex-a53。
   NIKKIC_APK_NAME: luci-app-nikki-concord-0.1.0-r45.apk
 
-  # 固定选装插件；上游同步后仍然保留在 fork 编译配置里
+  # 固定选装插件；上游同步后仍然保留在 fork 编译配置里。
+  # quarkdrive-webdav 后端是 Rust 程序，会触发 rust/host 在 GitHub Actions 编译失败；
+  # LuCI 页面不依赖后端，因此只保留界面与中文包，后端以后可安装预编译 APK 或外置二进制。
   SELECTED_PACKAGES: >-
     luci-app-prism
     luci-app-openclash
@@ -72,7 +74,6 @@ env:
     songloft
     luci-app-songloft
     adguardhome
-    quarkdrive-webdav
     luci-app-quarkdrive-webdav
     luci-i18n-quarkdrive-webdav-zh-cn
     luci-app-ttyd
@@ -82,7 +83,7 @@ env:
   PROXY_PACKAGES: "luci-app-prism luci-app-openclash luci-app-nikki-concord"
   NETWORK_PACKAGES: "tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn"
   STORAGE_PACKAGES: "kmod-fs-ntfs3 kmod-fs-exfat"
-  SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome quarkdrive-webdav luci-app-quarkdrive-webdav luci-i18n-quarkdrive-webdav-zh-cn"
+  SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome luci-app-quarkdrive-webdav luci-i18n-quarkdrive-webdav-zh-cn"
   SYSTEM_PACKAGES: "luci-app-ttyd luci-app-wol"
 
 jobs:
