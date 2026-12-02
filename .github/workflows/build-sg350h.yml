@@ -248,10 +248,14 @@ jobs:
           restore-keys: |
             ccache-${{ env.DEVICE }}-
 
-      - name: 更新并安装 feeds
+      - name: 更新 feeds 并安装选中包及其依赖
+        shell: bash
         run: |
+          set -euo pipefail
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
+          for pkg in ${SELECTED_PACKAGES}; do
+            ./scripts/feeds install -f "${pkg}"
+          done
 
       - name: 下载并解包 Nikki Concord 普通版 APK
         shell: bash
@@ -335,6 +339,8 @@ jobs:
 
           echo "==== 本次选中的插件落地情况 ===="
           grep -E "CONFIG_PACKAGE_(${SELECTED_PACKAGES// /|})=y" .config || true
+          echo "==== Rust related config ===="
+          grep -E 'CONFIG_PACKAGE_rust|CONFIG_PACKAGE_.*rust' .config || true
           echo "==== 目标机型配置 ===="
           grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
 
@@ -342,9 +348,10 @@ jobs:
         run: make download -j"$(nproc)" || make download -j1
 
       - name: 编译固件
+        shell: bash
         run: |
           set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee build.log
+          make -j1 V=sc 2>&1 | tee build.log
 
       - name: 上传构建日志
         if: always()
