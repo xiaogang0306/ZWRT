@@ -39,13 +39,28 @@ env:
   FORK_BRANCH: master
   BASE_VERSION: v1.4.1
 
+  # Nikki Concord 普通版（非 LightGBM）；APK 解包进固件 rootfs，不走官方 Nikki feed。
+  NIKKIC_REPO: user-7392/nikki-concord
+  NIKKIC_VERSION: 0.1.0-r45
+  NIKKIC_ARCH: aarch64_cortex-a53
+
   # 固定选装插件；上游同步后仍然保留在 fork 编译配置里
   SELECTED_PACKAGES: >-
     luci-app-prism
     luci-app-openclash
-    nikki
-    luci-app-nikki
-    luci-i18n-nikki-zh-cn
+    rpcd-mod-ucode
+    ucode-mod-uci
+    firewall4
+    ca-bundle
+    curl
+    yq
+    ip-full
+    jsonfilter
+    nftables-json
+    kmod-inet-diag
+    kmod-nft-socket
+    kmod-nft-tproxy
+    kmod-dummy
     tailscale
     luci-app-tailscale-community
     luci-i18n-tailscale-community-zh-cn
@@ -61,7 +76,7 @@ env:
     luci-app-wol
 
   # Release 页面按分类展示，便于 GitHub 用户查看本版固件包含的插件
-  PROXY_PACKAGES: "luci-app-prism luci-app-openclash nikki luci-app-nikki luci-i18n-nikki-zh-cn"
+  PROXY_PACKAGES: "luci-app-prism luci-app-openclash luci-app-nikki-concord"
   NETWORK_PACKAGES: "tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn"
   STORAGE_PACKAGES: "kmod-fs-ntfs3 kmod-fs-exfat"
   SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome quarkdrive-webdav luci-app-quarkdrive-webdav luci-i18n-quarkdrive-webdav-zh-cn"
@@ -210,7 +225,6 @@ jobs:
           FEEDS=(
             'src-git songloft https://github.com/songloft-org/songloft-for-router.git;main'
             'src-git quarkdrive https://github.com/altman08/luci-app-quarkdrive-webdav.git;main'
-            'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main'
             'src-git openclash https://github.com/vernesong/OpenClash.git;master'
           )
           for feed in "${FEEDS[@]}"; do
@@ -237,6 +251,62 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: 下载并解包 Nikki Concord 普通版 APK
+        shell: bash
+        env:
+          NIKKIC_APK: dl/luci-app-nikki-concord-${{ env.NIKKIC_VERSION }}_${{ env.NIKKIC_ARCH }}.apk
+          NIKKIC_ROOTFS: files
+        run: |
+          set -euo pipefail
+          mkdir -p dl files
+
+          asset="$(basename "${NIKKIC_APK}")"
+          url="https://github.com/${NIKKIC_REPO}/releases/download/v${NIKKIC_VERSION}/${asset}"
+          echo "下载 ${url}"
+          wget -q -O "${NIKKIC_APK}" "${url}"
+
+          python3 - <<'PY'
+          import io
+          import os
+          import tarfile
+          import zlib
+
+          apk_path = os.environ["NIKKIC_APK"]
+          rootfs = os.environ["NIKKIC_ROOTFS"]
+          raw = open(apk_path, "rb").read()
+          streams = []
+          pos = 0
+          while pos < len(raw):
+              decoder = zlib.decompressobj(31)
+              streams.append(decoder.decompress(raw[pos:]))
+              pos = len(raw) - len(decoder.unused_data)
+
+          if len(streams) < 2:
+              raise SystemExit("Nikki Concord APK 结构异常：缺少 data 归档")
+
+          with tarfile.open(fileobj=io.BytesIO(streams[1]), mode="r:gz") as tar:
+              tar.extractall(rootfs, filter="data")
+          PY
+
+          chmod 0755 files/etc/init.d/nikkic files/usr/libexec/nikkic-log
+          mkdir -p files/etc/rc.d
+          ln -sfn /etc/init.d/nikkic files/etc/rc.d/S99nikkic
+
+          core_file=files/usr/libexec/nikkic/concord
+          if [ -f files/usr/libexec/nikkic/concord.gz ]; then
+            core_file=files/usr/libexec/nikkic/concord.gz
+            chmod 0644 "${core_file}"
+          else
+            chmod 0755 "${core_file}"
+          fi
+
+          test -f files/etc/config/nikkic
+          test -x files/etc/init.d/nikkic
+          test -f "${core_file}"
+
+          echo "==== Nikki Concord 已进入固件 rootfs 的文件 ===="
+          find files -maxdepth 5 -type f | sort | sed -n '1,120p'
 
       - name: 生成 .config 并写入固定插件
         shell: bash
@@ -348,9 +418,10 @@ jobs:
           NOTES+=$(print_group "存储文件系统" ${STORAGE_PACKAGES})
           NOTES+=$(print_group "应用服务" ${SERVICE_PACKAGES})
           NOTES+=$(print_group "系统工具" ${SYSTEM_PACKAGES})
-          NOTES+=$(printf '\n## 固件说明\n%s\n%s\n' \
+          NOTES+=$(printf '\n## 固件说明\n%s\n%s\n%s\n' \
             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。" \
-            "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。")
+            "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。" \
+            "- Nikki Concord：普通版 ${NIKKIC_VERSION}，Rust Concord 内核，不含 LightGBM 模型路径。")
 
           RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
 
