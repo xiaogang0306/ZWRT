@@ -47,8 +47,8 @@ env:
   NIKKIC_APK_NAME: luci-app-nikki-concord-0.1.0-r45.apk
 
   # 固定选装插件；上游同步后仍然保留在 fork 编译配置里。
-  # quarkdrive-webdav 后端是 Rust 程序，会触发 rust/host 在 GitHub Actions 编译失败；
-  # LuCI 页面不依赖后端，因此只保留界面与中文包，后端以后可安装预编译 APK 或外置二进制。
+  # 夸克网盘插件不进入固件编译：后端是 Rust 程序，会触发 rust/host 在 GitHub Actions 编译失败。
+  # 刷机后如需要，再在路由器上通过 apk 单独安装预编译 APK。
   SELECTED_PACKAGES: >-
     luci-app-prism
     luci-app-openclash
@@ -74,8 +74,6 @@ env:
     songloft
     luci-app-songloft
     adguardhome
-    luci-app-quarkdrive-webdav
-    luci-i18n-quarkdrive-webdav-zh-cn
     luci-app-ttyd
     luci-app-wol
 
@@ -83,7 +81,7 @@ env:
   PROXY_PACKAGES: "luci-app-prism luci-app-openclash luci-app-nikki-concord"
   NETWORK_PACKAGES: "tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn"
   STORAGE_PACKAGES: "kmod-fs-ntfs3 kmod-fs-exfat"
-  SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome luci-app-quarkdrive-webdav luci-i18n-quarkdrive-webdav-zh-cn"
+  SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome"
   SYSTEM_PACKAGES: "luci-app-ttyd luci-app-wol"
 
 jobs:
@@ -228,7 +226,6 @@ jobs:
           set -euo pipefail
           FEEDS=(
             'src-git songloft https://github.com/songloft-org/songloft-for-router.git;main'
-            'src-git quarkdrive https://github.com/altman08/luci-app-quarkdrive-webdav.git;main'
             'src-git openclash https://github.com/vernesong/OpenClash.git;master'
           )
           for feed in "${FEEDS[@]}"; do
