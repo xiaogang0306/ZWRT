@@ -43,6 +43,8 @@ env:
   NIKKIC_REPO: user-7392/nikki-concord
   NIKKIC_VERSION: 0.1.0-r45
   NIKKIC_ARCH: aarch64_cortex-a53
+  # r45 的 Cortex-A53 APK 资产名不带架构后缀；控制信息内 arch 仍为 aarch64_cortex-a53。
+  NIKKIC_APK_NAME: luci-app-nikki-concord-0.1.0-r45.apk
 
   # 固定选装插件；上游同步后仍然保留在 fork 编译配置里
   SELECTED_PACKAGES: >-
@@ -60,6 +62,7 @@ env:
     kmod-inet-diag
     kmod-nft-socket
     kmod-nft-tproxy
+    kmod-tun
     kmod-dummy
     tailscale
     luci-app-tailscale-community
@@ -255,7 +258,7 @@ jobs:
       - name: 下载并解包 Nikki Concord 普通版 APK
         shell: bash
         env:
-          NIKKIC_APK: dl/luci-app-nikki-concord-${{ env.NIKKIC_VERSION }}_${{ env.NIKKIC_ARCH }}.apk
+          NIKKIC_APK: dl/${{ env.NIKKIC_APK_NAME }}
           NIKKIC_ROOTFS: files
         run: |
           set -euo pipefail
@@ -285,7 +288,7 @@ jobs:
           if len(streams) < 2:
               raise SystemExit("Nikki Concord APK 结构异常：缺少 data 归档")
 
-          with tarfile.open(fileobj=io.BytesIO(streams[1]), mode="r:gz") as tar:
+          with tarfile.open(fileobj=io.BytesIO(streams[1]), mode="r:") as tar:
               tar.extractall(rootfs, filter="data")
           PY
 
@@ -428,5 +431,5 @@ jobs:
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" out/* --clobber
           else
-            gh release create "${RELEASE_TAG}" "${RELEASE_ARGS[@]}"
+            gh release create "${RELEASE_ARGS[@]}"
           fi
