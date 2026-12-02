@@ -41,6 +41,7 @@ env:
     luci-app-fwupdate
     luci-theme-aerowrt
     tailscale
+    luci-app-tailscale-community
     kmod-fs-ntfs3
     kmod-fs-exfat
     luci-app-ttyd
