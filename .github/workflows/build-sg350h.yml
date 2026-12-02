@@ -1,6 +1,11 @@
-name: Build ImmortalWrt (ZTE ZX279133)
+name: Build and Release ImmortalWrt (ZTE SG350H)
 
 on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       device:
@@ -21,7 +26,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: immortalwrt-${{ github.ref }}
@@ -32,8 +37,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
-      DEVICE: ${{ github.event.inputs.device }}
-      EXTRA: ${{ github.event.inputs.extra_config }}
+      DEVICE: ${{ github.event.inputs.device || 'star_sg350h' }}
+      EXTRA: ${{ github.event.inputs.extra_config || '' }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -92,9 +97,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ github.event.inputs.device }}-${{ github.run_id }}
+          key: ccache-${{ env.DEVICE }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ github.event.inputs.device }}-
+            ccache-${{ env.DEVICE }}-
 
       - name: 更新并安装 feeds
         run: |
@@ -127,7 +132,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ github.event.inputs.device }}
+          name: build-log-${{ env.DEVICE }}
           path: build.log
           if-no-files-found: ignore
           retention-days: 7
@@ -138,14 +143,59 @@ jobs:
           mkdir -p out
           find bin/targets/zte/zx279133 -maxdepth 1 -type f \
             \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" \) \
-            -exec cp -v {} out/ \;
+            -exec cp -vt out {} +
           ls -lh out
 
-      - name: 上传固件
+      - name: 上传固件 Artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-zte-${{ github.event.inputs.device }}
+          name: immortalwrt-zte-${{ env.DEVICE }}
           path: out/*
           if-no-files-found: error
           retention-days: 30
+
+      - name: 解析 Release 版本号
+        id: version
+        if: success()
+        env:
+          BASE_VERSION: v1.4.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            prerelease="false"
+          else
+            tag="${BASE_VERSION}-${GITHUB_RUN_NUMBER}-${short_sha}"
+            prerelease="true"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "commit=${short_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: 发布 GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          PRERELEASE="${{ steps.version.outputs.prerelease }}"
+          SHA="${{ steps.version.outputs.commit }}"
+          NOTES=$(printf '%s\n' \
+            "Build run #${GITHUB_RUN_NUMBER} (${SHA}) for ${DEVICE}." \
+            "" \
+            "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。" \
+            "- initramfs-factory / itb：首次安装或救砖使用，常规升级不要刷。")
+          RELEASE_ARGS=(out/* --title "$TAG" --notes "$NOTES")
+          if [ "$PRERELEASE" = "true" ]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" "${RELEASE_ARGS[@]}"
+          fi
