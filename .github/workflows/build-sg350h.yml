@@ -61,7 +61,8 @@ jobs:
       - name: 检出 fork 仓库
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # 需要完整历史才能用 merge-base 判断上游提交是否已合入
+          fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 配置上游远程并同步到 fork
@@ -82,11 +83,13 @@ jobs:
           echo "fork_sha=${fork_sha}"
           echo "upstream_sha=${upstream_sha}"
 
-          if [ "${fork_sha}" = "${upstream_sha}" ]; then
+          # fork 自带工作流等自身提交，SHA 不可能与上游完全一致；
+          # 改用祖先判断：上游最新提交已在 fork 历史中，说明没有新更新。
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
             echo "need-build=false" >> "$GITHUB_OUTPUT"
             echo "version-tag=" >> "$GITHUB_OUTPUT"
             echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
-            echo "上游与 fork 当前一致，本次不编译。"
+            echo "上游没有新提交，本次不编译。"
             exit 0
           fi
 
@@ -99,12 +102,15 @@ jobs:
           echo "new_sha=${new_sha}"
 
           # 自动递增最后一位版本号：v1.4.1 -> v1.4.2 ...
-          existing_tags="$(git tag -l 'v1.4.*' | sort -V || true)"
+          # 只识别纯稳定标签 vX.Y.Z；忽略 v1.4.1-5-f8e888b 这类预发布标签，
+          # 避免把 -5-f8e888b 后缀带进算术运算导致步骤失败。
+          existing_tags="$(git tag -l 'v1.4.*' | grep -E '^v1\.4\.[0-9]+$' | sort -V || true)"
           if [ -z "${existing_tags}" ]; then
             next_version="${BASE_VERSION}"
           else
             latest_tag="$(printf '%s\n' "${existing_tags}" | tail -n 1)"
             base="${latest_tag#v}"
+            base="${base%%-*}"
             IFS='.' read -r major minor patch <<< "${base}"
             patch=$((patch + 1))
             next_version="v${major}.${minor}.${patch}"
@@ -130,6 +136,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          fetch-tags: true
 
       - name: 释放磁盘空间
         uses: jlumbroso/free-disk-space@main
@@ -291,7 +298,7 @@ jobs:
             "${SELECTED_PACKAGES}" \
             "" \
             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。" \
-            "- initramfs-factory / itb：首次安装或救砖使用，常规升级不要刷。")
+            "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。")
           RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
