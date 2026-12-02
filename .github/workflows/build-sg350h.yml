@@ -1,6 +1,9 @@
 name: Build and Release ImmortalWrt (ZTE SG350H)
 
 on:
+  push:
+    branches:
+      - master
   schedule:
     # 每天凌晨 0 点（UTC+8 换算为 UTC 16:00）检查上游更新
     - cron: '0 16 * * *'
@@ -35,19 +38,34 @@ env:
   UPSTREAM_BRANCH: master
   FORK_BRANCH: master
   BASE_VERSION: v1.4.1
+
   # 固定选装插件；上游同步后仍然保留在 fork 编译配置里
   SELECTED_PACKAGES: >-
     luci-app-prism
-    luci-app-fwupdate
-    luci-theme-aerowrt
+    luci-app-openclash
+    nikki
+    luci-app-nikki
+    luci-i18n-nikki-zh-cn
     tailscale
     luci-app-tailscale-community
+    luci-i18n-tailscale-community-zh-cn
     kmod-fs-ntfs3
     kmod-fs-exfat
+    songloft
+    luci-app-songloft
+    adguardhome
+    quarkdrive-webdav
+    luci-app-quarkdrive-webdav
+    luci-i18n-quarkdrive-webdav-zh-cn
     luci-app-ttyd
-    luci-app-filebrowser
-    filebrowser
     luci-app-wol
+
+  # Release 页面按分类展示，便于 GitHub 用户查看本版固件包含的插件
+  PROXY_PACKAGES: "luci-app-prism luci-app-openclash nikki luci-app-nikki luci-i18n-nikki-zh-cn"
+  NETWORK_PACKAGES: "tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn"
+  STORAGE_PACKAGES: "kmod-fs-ntfs3 kmod-fs-exfat"
+  SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome quarkdrive-webdav luci-app-quarkdrive-webdav luci-i18n-quarkdrive-webdav-zh-cn"
+  SYSTEM_PACKAGES: "luci-app-ttyd luci-app-wol"
 
 jobs:
   sync-upstream:
@@ -76,27 +94,34 @@ jobs:
           git remote remove upstream 2>/dev/null || true
           git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
           git fetch --tags origin
-          git fetch upstream "${UPSTREAM_BRANCH}"
 
           fork_sha="$(git rev-parse HEAD)"
-          upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
           echo "fork_sha=${fork_sha}"
-          echo "upstream_sha=${upstream_sha}"
 
-          # fork 自带工作流等自身提交，SHA 不可能与上游完全一致；
-          # 改用祖先判断：上游最新提交已在 fork 历史中，说明没有新更新。
-          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
-            echo "need-build=false" >> "$GITHUB_OUTPUT"
-            echo "version-tag=" >> "$GITHUB_OUTPUT"
-            echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
-            echo "上游没有新提交，本次不编译。"
-            exit 0
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            # fork 自身配置变更（插件清单、feeds、工作流）触发 push 时直接编译；
+            # schedule 与手动触发仍走上游同步和祖先判断。
+            echo "push 事件：本次直接编译 fork 当前配置。"
+          else
+            git fetch upstream "${UPSTREAM_BRANCH}"
+            upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+            echo "upstream_sha=${upstream_sha}"
+
+            # fork 自带工作流等自身提交，SHA 不可能与上游完全一致；
+            # 改用祖先判断：上游最新提交已在 fork 历史中，说明没有新更新。
+            if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+              echo "need-build=false" >> "$GITHUB_OUTPUT"
+              echo "version-tag=" >> "$GITHUB_OUTPUT"
+              echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
+              echo "上游没有新提交，本次不编译。"
+              exit 0
+            fi
+
+            # fork 保留自身插件配置；这里只把上游合入 fork 分支。
+            # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
+            git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+            git push origin "HEAD:${FORK_BRANCH}"
           fi
-
-          # fork 保留自身插件配置；这里只把上游合入 fork 分支。
-          # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
-          git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
-          git push origin "HEAD:${FORK_BRANCH}"
 
           new_sha="$(git rev-parse HEAD)"
           echo "new_sha=${new_sha}"
@@ -177,6 +202,20 @@ jobs:
               sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" || echo "missing: $p"
             done
           }
+
+      - name: 追加第三方软件源
+        shell: bash
+        run: |
+          set -euo pipefail
+          FEEDS=(
+            'src-git songloft https://github.com/songloft-org/songloft-for-router.git;main'
+            'src-git quarkdrive https://github.com/altman08/luci-app-quarkdrive-webdav.git;main'
+            'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main'
+            'src-git openclash https://github.com/vernesong/OpenClash.git;master'
+          )
+          for feed in "${FEEDS[@]}"; do
+            grep -Fqx "$feed" feeds.conf.default || echo "$feed" >> feeds.conf.default
+          done
 
       - name: 缓存下载目录
         uses: actions/cache@v4
@@ -291,14 +330,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          print_group() {
+            local title="$1"
+            shift
+            printf '\n### %s\n' "$title"
+            local pkg
+            for pkg in "$@"; do
+              printf -- '- `%s`\n' "$pkg"
+            done
+          }
+
           NOTES=$(printf '%s\n' \
-            "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE}." \
-            "" \
-            "固定选装插件：" \
-            "${SELECTED_PACKAGES}" \
-            "" \
+            "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE}." "")
+          NOTES+=$(print_group "透明代理" ${PROXY_PACKAGES})
+          NOTES+=$(print_group "网络与远程访问" ${NETWORK_PACKAGES})
+          NOTES+=$(print_group "存储文件系统" ${STORAGE_PACKAGES})
+          NOTES+=$(print_group "应用服务" ${SERVICE_PACKAGES})
+          NOTES+=$(print_group "系统工具" ${SYSTEM_PACKAGES})
+          NOTES+=$(printf '\n## 固件说明\n%s\n%s\n' \
             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。" \
             "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。")
+
           RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
