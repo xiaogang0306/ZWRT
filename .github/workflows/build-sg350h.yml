@@ -37,7 +37,6 @@ env:
   UPSTREAM_REPO: fxfall/ZWRT
   UPSTREAM_BRANCH: master
   FORK_BRANCH: master
-  BASE_VERSION: v1.4.1
 
   # Nikki Concord 普通版（非 LightGBM）；APK 解包进固件 rootfs，不走官方 Nikki feed。
   NIKKIC_REPO: user-7392/nikki-concord
@@ -143,19 +142,17 @@ jobs:
           new_sha="$(git rev-parse HEAD)"
           echo "new_sha=${new_sha}"
 
-          # 自动递增最后一位版本号：v1.4.1 -> v1.4.2 ...
-          # 只识别纯稳定标签 vX.Y.Z；忽略 v1.4.1-5-f8e888b 这类预发布标签，
-          # 避免把 -5-f8e888b 后缀带进算术运算导致步骤失败。
-          existing_tags="$(git tag -l 'v1.4.*' | grep -E '^v1\.4\.[0-9]+$' | sort -V || true)"
-          if [ -z "${existing_tags}" ]; then
-            next_version="${BASE_VERSION}"
+          # 日期版本号：v1.26.1203.1；同日第二次构建递增为 .2。
+          # 时区固定为 Asia/Shanghai，避免 UTC 导致凌晨前后跨日。
+          release_date="$(TZ=Asia/Shanghai date +%y.%m%d)"
+          date_tag="v1.${release_date}"
+          same_day_tags="$(git tag -l "${date_tag}.*" | sort -V || true)"
+          if [ -z "${same_day_tags}" ]; then
+            next_version="${date_tag}.1"
           else
-            latest_tag="$(printf '%s\n' "${existing_tags}" | tail -n 1)"
-            base="${latest_tag#v}"
-            base="${base%%-*}"
-            IFS='.' read -r major minor patch <<< "${base}"
-            patch=$((patch + 1))
-            next_version="v${major}.${minor}.${patch}"
+            latest_day_tag="$(printf '%s\n' "${same_day_tags}" | tail -n 1)"
+            day_index="${latest_day_tag##*.}"
+            next_version="${date_tag}.$((day_index + 1))"
           fi
 
           echo "need-build=true" >> "$GITHUB_OUTPUT"
@@ -395,7 +392,7 @@ jobs:
             exit 1
           fi
 
-          # 若 tag 已存在则不重复创建；正常递增逻辑下首次应为 v1.4.1。
+          # 若 tag 已存在则不重复创建；新 tag 使用日期版本号，如 v1.26.1203.1。
           if ! git rev-parse "${RELEASE_TAG}" >/dev/null 2>&1; then
             git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"
             git push origin "${RELEASE_TAG}"
