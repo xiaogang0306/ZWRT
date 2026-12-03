@@ -65,7 +65,6 @@ env:
     kmod-nft-tproxy
     kmod-tun
     kmod-dummy
-    kmod-vhost-net
     kmod-fs-ntfs3
     kmod-fs-exfat
     songloft
@@ -77,7 +76,7 @@ env:
   # Release 页面按分类展示，便于 GitHub 用户查看本版固件包含的插件
   PROXY_PACKAGES: "luci-app-prism luci-app-nikki-concord"
   # Tailscale 用户态程序与 LuCI 不在固件内编译；内核 kmod 保留，刷机后按需用 apk 安装 tailscale。
-  NETWORK_PACKAGES: "kmod-tun kmod-inet-diag kmod-vhost-net"
+  NETWORK_PACKAGES: "kmod-tun kmod-inet-diag"
   STORAGE_PACKAGES: "kmod-fs-ntfs3 kmod-fs-exfat"
   SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome"
   SYSTEM_PACKAGES: "luci-app-ttyd luci-app-wol"
