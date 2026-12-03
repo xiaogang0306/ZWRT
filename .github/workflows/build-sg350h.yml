@@ -1,12 +1,7 @@
 name: Build and Release ImmortalWrt (ZTE SG350H)
 
 on:
-  push:
-    branches:
-      - master
-  schedule:
-    # 每天凌晨 0 点（UTC+8 换算为 UTC 16:00）检查上游更新
-    - cron: '0 16 * * *'
+  # 旧自定义版仅手动触发；push / 定时编译统一由 clean 工作流处理，避免同一提交跑出两条 run。
   workflow_dispatch:
     inputs:
       device:
@@ -304,7 +299,7 @@ jobs:
           test -x files/etc/init.d/nikkic
           test -f "${core_file}"
 
-          echo "==== Nikki Concord 已进入固件 rootfs 的文件 ===="
+          echo "==== Nikki Concord 已进入固件 rootfs 的 文件 ===="
           find files -maxdepth 5 -type f | sort | sed -n '1,120p'
 
       - name: 生成 .config 并写入固定插件
