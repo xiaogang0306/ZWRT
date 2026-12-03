@@ -31,7 +31,7 @@ permissions:
 
 concurrency:
   group: immortalwrt-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   UPSTREAM_REPO: fxfall/ZWRT
@@ -241,7 +241,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-${{ github.run_id }}
+          key: ccache-${{ env.DEVICE }}
           restore-keys: |
             ccache-${{ env.DEVICE }}-
 
@@ -253,6 +253,14 @@ jobs:
           for pkg in ${SELECTED_PACKAGES}; do
             ./scripts/feeds install -f "${pkg}"
           done
+
+          # Rust host-only 工具链：关闭 CI 预编译 LLVM 下载，避免 Rust CI artifact 404 中断编译。
+          rust_makefile="feeds/packages/lang/rust/Makefile"
+          if [ -f "${rust_makefile}" ]; then
+            sed -i 's/llvm.download-ci-llvm=true/llvm.download-ci-llvm=false/' "${rust_makefile}"
+            echo "==== Rust Makefile CI LLVM 开关 ===="
+            grep -n 'download-ci-llvm' "${rust_makefile}" || true
+          fi
 
       - name: 下载并解包 Nikki Concord 普通版 APK
         shell: bash
@@ -338,6 +346,8 @@ jobs:
           grep -E "CONFIG_PACKAGE_(${SELECTED_PACKAGES// /|})=y" .config || true
           echo "==== Rust related config ===="
           grep -E 'CONFIG_PACKAGE_rust|CONFIG_PACKAGE_.*rust' .config || true
+          echo "==== Rust/host Makefile 引用排查 ===="
+          grep -RIn --include=Makefile -E 'rust/host|RustBinPackage|rust-package.mk' feeds package || true
           echo "==== 目标机型配置 ===="
           grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
 
@@ -348,7 +358,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          make -j1 V=sc 2>&1 | tee build.log
+          make -j"$(nproc)" 2>&1 | tee build.log
 
       - name: 上传构建日志
         if: always()
