@@ -347,7 +347,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee build.log
+          # 临时串行 + V=s：内核/依赖失败时并行 make 会吞掉 stderr，先拿到失败模块与真实错误行；定位后可恢复多核。
+          make -j1 V=s 2>&1 | tee build.log
 
       - name: 上传构建日志
         if: always()
