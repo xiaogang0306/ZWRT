@@ -46,11 +46,11 @@ env:
   NIKKIC_APK_NAME: luci-app-nikki-concord-0.1.0-r45.apk
 
   # 固定选装插件；上游同步后仍然保留在 fork 编译配置里。
+  # OpenClash 及其 Ruby 依赖链不进入固件；保留代理所需 kmod-tun、kmod-nft-* 等内核模块。
   # 夸克网盘插件不进入固件编译：后端是 Rust 程序，会触发 rust/host 在 GitHub Actions 编译失败。
   # 刷机后如需要，再在路由器上通过 apk 单独安装预编译 APK。
   SELECTED_PACKAGES: >-
     luci-app-prism
-    luci-app-openclash
     rpcd-mod-ucode
     ucode-mod-uci
     firewall4
@@ -77,7 +77,7 @@ env:
     luci-app-wol
 
   # Release 页面按分类展示，便于 GitHub 用户查看本版固件包含的插件
-  PROXY_PACKAGES: "luci-app-prism luci-app-openclash luci-app-nikki-concord"
+  PROXY_PACKAGES: "luci-app-prism luci-app-nikki-concord"
   NETWORK_PACKAGES: "tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn"
   STORAGE_PACKAGES: "kmod-fs-ntfs3 kmod-fs-exfat"
   SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome"
@@ -223,7 +223,6 @@ jobs:
           set -euo pipefail
           FEEDS=(
             'src-git songloft https://github.com/songloft-org/songloft-for-router.git;main'
-            'src-git openclash https://github.com/vernesong/OpenClash.git;master'
           )
           for feed in "${FEEDS[@]}"; do
             grep -Fqx "$feed" feeds.conf.default || echo "$feed" >> feeds.conf.default
@@ -321,8 +320,6 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
             echo "CONFIG_CCACHE=y"
-            # OpenClash 依赖 Ruby；关闭 Ruby YJIT，避免 YJIT 条件性拉入 rust/host 工具链。
-            echo "# CONFIG_RUBY_ENABLE_YJIT is not set"
           } > .config
 
           # 固定选装包转换成 CONFIG_PACKAGE_<package>=y
