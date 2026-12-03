@@ -114,10 +114,13 @@ jobs:
             echo "上游没有新提交，直接编译 fork 当前源码。"
           else
             # 合并进当前 runner 工作区供本次编译；不推回 fork master。
-            # 内置 GITHUB_TOKEN（GitHub App）无 workflows 写权限，推回会因
-            # 上游改动 .github/workflows/*.yml 被拒；编译在同一 job 内继续，
-            # 不需要把合并结果持久化到远端分支。
-            git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+            # 内置 GITHUB_TOKEN（GitHub App）无 workflows 写权限。合并提交里若
+            # 保留上游对 .github/workflows/*.yml 的改动，后续打 tag 推送该提交时
+            # 同样会被拒；因此先暂停合并、把工作流目录还原成 fork 当前版本，再提交。
+            # 非工作流源码仍按上游合并，固件编译不受影响。
+            git merge --no-commit --no-ff "upstream/${UPSTREAM_BRANCH}"
+            git checkout HEAD -- .github/workflows
+            git commit --no-edit
             echo "UPSTREAM_CHANGED=true" >> "$GITHUB_ENV"
           fi
 
