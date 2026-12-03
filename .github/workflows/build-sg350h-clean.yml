@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - master
-  schedule:
-    # 每天凌晨 0 点（UTC+8 换算为 UTC 16:00）检查上游更新
-    - cron: '0 16 * * *'
   workflow_dispatch:
     inputs:
       device:
