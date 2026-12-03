@@ -254,14 +254,6 @@ jobs:
             ./scripts/feeds install -f "${pkg}"
           done
 
-          # Rust host-only 工具链：关闭 CI 预编译 LLVM 下载，避免 Rust CI artifact 404 中断编译。
-          rust_makefile="feeds/packages/lang/rust/Makefile"
-          if [ -f "${rust_makefile}" ]; then
-            sed -i 's/llvm.download-ci-llvm=true/llvm.download-ci-llvm=false/' "${rust_makefile}"
-            echo "==== Rust Makefile CI LLVM 开关 ===="
-            grep -n 'download-ci-llvm' "${rust_makefile}" || true
-          fi
-
       - name: 下载并解包 Nikki Concord 普通版 APK
         shell: bash
         env:
@@ -329,6 +321,8 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
             echo "CONFIG_CCACHE=y"
+            # OpenClash 依赖 Ruby；关闭 Ruby YJIT，避免 YJIT 条件性拉入 rust/host 工具链。
+            echo "# CONFIG_RUBY_ENABLE_YJIT is not set"
           } > .config
 
           # 固定选装包转换成 CONFIG_PACKAGE_<package>=y
