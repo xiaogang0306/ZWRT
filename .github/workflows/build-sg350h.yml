@@ -65,9 +65,7 @@ env:
     kmod-nft-tproxy
     kmod-tun
     kmod-dummy
-    tailscale
-    luci-app-tailscale-community
-    luci-i18n-tailscale-community-zh-cn
+    kmod-vhost-net
     kmod-fs-ntfs3
     kmod-fs-exfat
     songloft
@@ -78,7 +76,8 @@ env:
 
   # Release 页面按分类展示，便于 GitHub 用户查看本版固件包含的插件
   PROXY_PACKAGES: "luci-app-prism luci-app-nikki-concord"
-  NETWORK_PACKAGES: "tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn"
+  # Tailscale 用户态程序与 LuCI 不在固件内编译；内核 kmod 保留，刷机后按需用 apk 安装 tailscale。
+  NETWORK_PACKAGES: "kmod-tun kmod-inet-diag kmod-vhost-net"
   STORAGE_PACKAGES: "kmod-fs-ntfs3 kmod-fs-exfat"
   SERVICE_PACKAGES: "songloft luci-app-songloft adguardhome"
   SYSTEM_PACKAGES: "luci-app-ttyd luci-app-wol"
@@ -364,9 +363,7 @@ jobs:
         if: success()
         run: |
           mkdir -p out
-          find bin/targets/zte/zx279133 -maxdepth 1 -type f \
-            \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" \) \
-            -exec cp -vt out {} +
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f             \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" \)             -exec cp -vt out {} +
           ls -lh out
 
       - name: 上传固件 Artifact
@@ -417,17 +414,13 @@ jobs:
             done
           }
 
-          NOTES=$(printf '%s\n' \
-            "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE}." "")
+          NOTES=$(printf '%s\n'             "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE}." "")
           NOTES+=$(print_group "透明代理" ${PROXY_PACKAGES})
           NOTES+=$(print_group "网络与远程访问" ${NETWORK_PACKAGES})
           NOTES+=$(print_group "存储文件系统" ${STORAGE_PACKAGES})
           NOTES+=$(print_group "应用服务" ${SERVICE_PACKAGES})
           NOTES+=$(print_group "系统工具" ${SYSTEM_PACKAGES})
-          NOTES+=$(printf '\n## 固件说明\n%s\n%s\n%s\n' \
-            "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。" \
-            "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。" \
-            "- Nikki Concord：普通版 ${NIKKIC_VERSION}，Rust Concord 内核，不含 LightGBM 模型路径。")
+          NOTES+=$(printf '\n## 固件说明\n%s\n%s\n%s\n'             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。"             "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。"             "- Nikki Concord：普通版 ${NIKKIC_VERSION}，Rust Concord 内核，不含 LightGBM 模型路径。")
 
           RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
 
