@@ -103,30 +103,26 @@ jobs:
           fork_sha="$(git rev-parse HEAD)"
           echo "fork_sha=${fork_sha}"
 
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            # fork 自身配置变更（插件清单、feeds、工作流）触发 push 时直接编译；
-            # schedule 与手动触发仍走上游同步和祖先判断。
-            echo "push 事件：本次直接编译 fork 当前配置。"
-          else
-            git fetch upstream "${UPSTREAM_BRANCH}"
-            upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
-            echo "upstream_sha=${upstream_sha}"
+          # 所有触发方式（push / schedule / workflow_dispatch）都先同步上游：
+          # fetch 后用祖先判断上游是否有新提交；有则合并并推回 fork 分支，再编译。
+          git fetch upstream "${UPSTREAM_BRANCH}"
+          upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          echo "upstream_sha=${upstream_sha}"
 
-            # fork 自带工作流等自身提交，SHA 不可能与上游完全一致；
-            # 改用祖先判断：上游最新提交已在 fork 历史中，说明没有新更新。
-            if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
-              echo "need-build=false" >> "$GITHUB_OUTPUT"
-              echo "version-tag=" >> "$GITHUB_OUTPUT"
-              echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
-              echo "上游没有新提交，本次不编译。"
-              exit 0
-            fi
-
-            # fork 保留自身插件配置；这里只把上游合入 fork 分支。
-            # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
-            git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
-            git push origin "HEAD:${FORK_BRANCH}"
+          # fork 自带工作流等自身提交，SHA 不可能与上游完全一致；
+          # 改用祖先判断：上游最新提交已在 fork 历史中，说明没有新更新。
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+            echo "need-build=false" >> "$GITHUB_OUTPUT"
+            echo "version-tag=" >> "$GITHUB_OUTPUT"
+            echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
+            echo "上游没有新提交，本次不编译。"
+            exit 0
           fi
+
+          # fork 保留自身插件配置；这里只把上游合入 fork 分支。
+          # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
+          git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+          git push origin "HEAD:${FORK_BRANCH}"
 
           new_sha="$(git rev-parse HEAD)"
           echo "new_sha=${new_sha}"
