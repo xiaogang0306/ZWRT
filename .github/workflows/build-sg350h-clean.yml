@@ -1,0 +1,396 @@
+name: Build Clean ImmortalWrt (ZTE SG350H)
+
+on:
+  push:
+    branches:
+      - master
+  schedule:
+    # 每天凌晨 0 点（UTC+8 换算为 UTC 16:00）检查上游更新
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Target Profile（SG350H 选 star_sg350h）"
+        required: true
+        default: star_sg350h
+        type: choice
+        options:
+          - star_sg350h
+          - zte_f7005mv3
+          - zte_g7615
+          - zte_zxslc-sr1010
+          - zte_zxslc-sr1010-max
+      extra_config:
+        description: "追加到 .config 的配置行（可留空）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: immortalwrt-clean-release
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_REPO: fxfall/ZWRT
+  UPSTREAM_BRANCH: master
+  FORK_BRANCH: master
+
+  # Nikki Concord 普通版（非 LightGBM）；APK 解包进固件 rootfs，不走官方 Nikki feed。
+  NIKKIC_REPO: user-7392/nikki-concord
+  NIKKIC_VERSION: 0.1.0-r45
+  NIKKIC_ARCH: aarch64_cortex-a53
+  # r45 的 Cortex-A53 APK 资产名不带架构后缀；控制信息内 arch 仍为 aarch64_cortex-a53。
+  NIKKIC_APK_NAME: luci-app-nikki-concord-0.1.0-r45.apk
+
+  # 纯净固件：不强制选装 fork 自定义插件；只保留上游默认配置。
+  # Nikki Concord 由下方 APK 解包步骤直接进入 rootfs，不作为 feed 包参与源码编译。
+  SELECTED_PACKAGES: ""
+  CLEAN_PACKAGES: "luci-app-nikki-concord"
+
+jobs:
+  sync-upstream:
+    name: 同步上游并判断是否需要编译
+    runs-on: ubuntu-24.04
+    outputs:
+      need-build: ${{ steps.sync.outputs.need-build }}
+      version-tag: ${{ steps.sync.outputs.version-tag }}
+      commit-sha: ${{ steps.sync.outputs.commit-sha }}
+    steps:
+      - name: 检出 fork 仓库
+        uses: actions/checkout@v4
+        with:
+          # 需要完整历史才能用 merge-base 判断上游提交是否已合入
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 配置上游远程并同步到 fork
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --tags origin
+
+          fork_sha="$(git rev-parse HEAD)"
+          echo "fork_sha=${fork_sha}"
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            # fork 自身配置变更（插件清单、feeds、工作流）触发 push 时直接编译；
+            # schedule 与手动触发仍走上游同步和祖先判断。
+            echo "push 事件：本次直接编译 fork 当前配置。"
+          else
+            git fetch upstream "${UPSTREAM_BRANCH}"
+            upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+            echo "upstream_sha=${upstream_sha}"
+
+            # fork 自带工作流等自身提交，SHA 不可能与上游完全一致；
+            # 改用祖先判断：上游最新提交已在 fork 历史中，说明没有新更新。
+            if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+              echo "need-build=false" >> "$GITHUB_OUTPUT"
+              echo "version-tag=" >> "$GITHUB_OUTPUT"
+              echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
+              echo "上游没有新提交，本次不编译。"
+              exit 0
+            fi
+
+            # fork 保留自身插件配置；这里只把上游合入 fork 分支。
+            # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
+            git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+            git push origin "HEAD:${FORK_BRANCH}"
+          fi
+
+          new_sha="$(git rev-parse HEAD)"
+          echo "new_sha=${new_sha}"
+
+          # 日期版本号：v1.26.1203.1；同日第二次构建递增为 .2。
+          # 时区固定为 Asia/Shanghai，避免 UTC 导致凌晨前后跨日。
+          release_date="$(TZ=Asia/Shanghai date +%y.%m%d)"
+          date_tag="v1.${release_date}"
+          same_day_tags="$(git tag -l "${date_tag}.*" | sort -V || true)"
+          if [ -z "${same_day_tags}" ]; then
+            next_version="${date_tag}.1"
+          else
+            latest_day_tag="$(printf '%s\n' "${same_day_tags}" | tail -n 1)"
+            day_index="${latest_day_tag##*.}"
+            next_version="${date_tag}.$((day_index + 1))"
+          fi
+
+          echo "need-build=true" >> "$GITHUB_OUTPUT"
+          echo "version-tag=${next_version}" >> "$GITHUB_OUTPUT"
+          echo "commit-sha=${new_sha::7}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 编译纯净 SG350H 固件并发布 Release
+    needs: sync-upstream
+    if: needs.sync-upstream.outputs.need-build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      DEVICE: ${{ github.event.inputs.device || 'star_sg350h' }}
+      EXTRA: ${{ github.event.inputs.extra_config || '' }}
+      RELEASE_TAG: ${{ needs.sync-upstream.outputs.version-tag }}
+      COMMIT_SHA: ${{ needs.sync-upstream.outputs.commit-sha }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          fetch-tags: true
+
+      - name: 释放磁盘空间
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: 环境检查
+        run: |
+          df -h /
+          nproc
+          free -h
+
+      - name: 安装编译依赖
+        shell: bash
+        run: |
+          sudo apt-get update
+          PKGS=(
+            build-essential bison flex gettext texinfo libncurses-dev
+            unzip rsync bc scons python3 python3-pip python3-setuptools
+            python3-ply python3-pyelftools python3-docutils python3-dev
+            git subversion libssl-dev libelf-dev libltdl-dev libtool
+            autoconf automake pkg-config gawk gperf wget cpio patch
+            device-tree-compiler ccache ecj fastjar libglib2.0-dev
+            libgmp3-dev libmpc-dev libmpfr-dev zlib1g-dev libyaml-dev
+            swig xmlto help2man intltool squashfs-tools zstd lz4 xz-utils
+            file vim-common upx-ucl lrzsz genisoimage qemu-utils re2c
+            haveged antlr3 asciidoc ack dwarves clang lld llvm ninja-build cmake
+          )
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PKGS[@]}" || {
+            echo "批量安装失败，逐个重试"
+            for p in "${PKGS[@]}"; do
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" || echo "missing: $p"
+            done
+          }
+
+      - name: 追加第三方软件源
+        shell: bash
+        run: |
+          set -euo pipefail
+          FEEDS=()
+          for feed in "${FEEDS[@]}"; do
+            grep -Fqx "$feed" feeds.conf.default || echo "$feed" >> feeds.conf.default
+          done
+
+      - name: 缓存下载目录
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('feeds.conf.default') }}
+          restore-keys: |
+            dl-
+
+      - name: 缓存 ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.DEVICE }}
+          restore-keys: |
+            ccache-${{ env.DEVICE }}-
+
+      - name: 更新 feeds 并安装选中包及其依赖
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          for pkg in ${SELECTED_PACKAGES:-}; do
+            ./scripts/feeds install -f "${pkg}"
+          done
+
+      - name: 下载并解包 Nikki Concord 普通版 APK
+        shell: bash
+        env:
+          NIKKIC_APK: dl/${{ env.NIKKIC_APK_NAME }}
+          NIKKIC_ROOTFS: files
+        run: |
+          set -euo pipefail
+          mkdir -p dl files
+
+          asset="$(basename "${NIKKIC_APK}")"
+          url="https://github.com/${NIKKIC_REPO}/releases/download/v${NIKKIC_VERSION}/${asset}"
+          echo "下载 ${url}"
+          wget -q -O "${NIKKIC_APK}" "${url}"
+
+          python3 - <<'PY'
+          import io
+          import os
+          import tarfile
+          import zlib
+
+          apk_path = os.environ["NIKKIC_APK"]
+          rootfs = os.environ["NIKKIC_ROOTFS"]
+          raw = open(apk_path, "rb").read()
+          streams = []
+          pos = 0
+          while pos < len(raw):
+              decoder = zlib.decompressobj(31)
+              streams.append(decoder.decompress(raw[pos:]))
+              pos = len(raw) - len(decoder.unused_data)
+
+          if len(streams) < 2:
+              raise SystemExit("Nikki Concord APK 结构异常：缺少 data 归档")
+
+          with tarfile.open(fileobj=io.BytesIO(streams[1]), mode="r:") as tar:
+              tar.extractall(rootfs, filter="data")
+          PY
+
+          chmod 0755 files/etc/init.d/nikkic files/usr/libexec/nikkic-log
+          mkdir -p files/etc/rc.d
+          ln -sfn /etc/init.d/nikkic files/etc/rc.d/S99nikkic
+
+          core_file=files/usr/libexec/nikkic/concord
+          if [ -f files/usr/libexec/nikkic/concord.gz ]; then
+            core_file=files/usr/libexec/nikkic/concord.gz
+            chmod 0644 "${core_file}"
+          else
+            chmod 0755 "${core_file}"
+          fi
+
+          test -f files/etc/config/nikkic
+          test -x files/etc/init.d/nikkic
+          test -f "${core_file}"
+
+          echo "==== Nikki Concord 已进入固件 rootfs 的文件 ===="
+          find files -maxdepth 5 -type f | sort | sed -n '1,120p'
+
+      - name: 生成 .config 并写入固定插件
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            echo "CONFIG_CCACHE=y"
+          } > .config
+
+          # 纯净固件不追加自定义 CONFIG_PACKAGE_*；保留上游默认 defconfig 选择。
+          for pkg in ${SELECTED_PACKAGES:-}; do
+            echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+          done
+
+          if [ -n "${EXTRA}" ]; then
+            printf '%s\n' "${EXTRA}" | tr ';' '\n' >> .config
+          fi
+
+          make defconfig
+
+          echo "==== 本次选中的插件落地情况 ===="
+          if [ -n "${SELECTED_PACKAGES:-}" ]; then
+            grep -E "CONFIG_PACKAGE_(${SELECTED_PACKAGES// /|})=y" .config || true
+          fi
+          echo "==== Rust related config ===="
+          grep -E 'CONFIG_PACKAGE_rust|CONFIG_PACKAGE_.*rust' .config || true
+          echo "==== Rust/host Makefile 引用排查 ===="
+          grep -RIn --include=Makefile -E 'rust/host|RustBinPackage|rust-package.mk' feeds package || true
+          echo "==== 目标机型配置 ===="
+          grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
+
+      - name: 预下载源码包
+        run: make download -j"$(nproc)" || make download -j1
+
+      - name: 编译固件
+        shell: bash
+        run: |
+          set -o pipefail
+          # 纯净版先保持串行详细日志；若 install 通过，可再恢复多核提速。
+          make -j1 V=s 2>&1 | tee build.log
+
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-clean-${{ env.DEVICE }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 收集固件
+        if: success()
+        run: |
+          mkdir -p out
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f             \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" \)             -exec cp -vt out {} +
+          ls -lh out
+
+      - name: 上传固件 Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-zte-clean-${{ env.DEVICE }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 创建并推送版本 tag
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "缺少 Release tag，终止发布。"
+            exit 1
+          fi
+
+          # 若 tag 已存在则不重复创建；新 tag 使用日期版本号，如 v1.26.1203.1。
+          if ! git rev-parse "${RELEASE_TAG}" >/dev/null 2>&1; then
+            git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"
+            git push origin "${RELEASE_TAG}"
+          fi
+
+      - name: 发布 GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          print_group() {
+            local title="$1"
+            shift
+            printf '\n### %s\n' "$title"
+            local pkg
+            for pkg in "$@"; do
+              printf -- '- `%s`\n' "$pkg"
+            done
+          }
+
+          NOTES=$(printf '%s\n'             "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE} clean image." "")
+          NOTES+=$(print_group "额外打包" ${CLEAN_PACKAGES})
+          NOTES+=$(printf '\n## 固件说明\n%s\n%s\n%s\n'             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。"             "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。"             "- Nikki Concord：普通版 ${NIKKIC_VERSION}，APK 解包进 rootfs，不作为源码包编译。")
+
+          RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" out/* --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${RELEASE_ARGS[@]}"
+          fi
