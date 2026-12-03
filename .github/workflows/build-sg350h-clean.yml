@@ -45,9 +45,23 @@ env:
   # r45 的 Cortex-A53 APK 资产名不带架构后缀；控制信息内 arch 仍为 aarch64_cortex-a53。
   NIKKIC_APK_NAME: luci-app-nikki-concord-0.1.0-r45.apk
 
-  # 纯净固件：不强制选装 fork 自定义插件；只保留上游默认配置。
-  # Nikki Concord 由下方 APK 解包步骤直接进入 rootfs，不作为 feed 包参与源码编译。
-  SELECTED_PACKAGES: ""
+  # 纯净固件：不带 Songloft、AdGuardHome、ttyd、WOL、存储文件系统等自定义服务包。
+  # 仅保留 Nikki Concord 运行所需的用户态工具与网络内核模块；Concord APK 解包进 rootfs，不作为 feed 包编译。
+  SELECTED_PACKAGES: >-
+    rpcd-mod-ucode
+    ucode-mod-uci
+    ca-bundle
+    curl
+    yq
+    ip-full
+    jsonfilter
+    firewall4
+    nftables-json
+    kmod-inet-diag
+    kmod-nft-socket
+    kmod-nft-tproxy
+    kmod-tun
+    kmod-dummy
   CLEAN_PACKAGES: "luci-app-nikki-concord"
 
 jobs:
@@ -287,7 +301,7 @@ jobs:
             echo "CONFIG_CCACHE=y"
           } > .config
 
-          # 纯净固件不追加自定义 CONFIG_PACKAGE_*；保留上游默认 defconfig 选择。
+          # 仅追加 Concord 运行所需的用户态工具与网络内核模块；其他服务包保持上游默认。
           for pkg in ${SELECTED_PACKAGES:-}; do
             echo "CONFIG_PACKAGE_${pkg}=y" >> .config
           done
@@ -316,7 +330,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # 纯净版先保持串行详细日志；若 install 通过，可再恢复多核提速。
+          # 临时串行 + V=s：内核/依赖失败时并行 make 会吞掉 stderr，先拿到失败模块与真实错误行；定位后可恢复多核。
           make -j1 V=s 2>&1 | tee build.log
 
       - name: 上传构建日志
