@@ -231,14 +231,12 @@ jobs:
           restore-keys: |
             ccache-${{ env.DEVICE }}-
 
-      - name: 更新 feeds 并安装选中包及其依赖
+      - name: 更新 feeds 并全量安装 feed 包
         shell: bash
         run: |
           set -euo pipefail
           ./scripts/feeds update -a
-          for pkg in ${SELECTED_PACKAGES:-}; do
-            ./scripts/feeds install -f "${pkg}"
-          done
+          ./scripts/feeds install -a
 
       - name: 下载并解包 Nikki Concord 普通版 APK
         shell: bash
@@ -293,7 +291,7 @@ jobs:
           test -x files/etc/init.d/nikkic
           test -f "${core_file}"
 
-          echo "==== Nikki Concord 已进入固件 rootfs 的文件 ===="
+          echo "==== Nikki Concord 已进入固件 rootfs 的 文件 ===="
           find files -maxdepth 5 -type f | sort | sed -n '1,120p'
 
       - name: 生成 .config 并写入固定插件
