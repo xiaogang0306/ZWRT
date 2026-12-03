@@ -122,6 +122,14 @@ jobs:
           # fork 保留自身插件配置；这里只把上游合入 fork 分支。
           # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
           git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+
+          # 内置 GITHUB_TOKEN（GitHub App）没有 workflows 写权限：上游若改动了
+          # .github/workflows/*.yml，随合并推回会被拒绝。合并后把 workflow 目录
+          # 恢复成 fork 合并前的版本，只同步固件源码（package/target/feeds 等）。
+          merge_head="$(git rev-parse HEAD^1)"
+          git checkout "${merge_head}" -- .github/workflows/ || true
+          git status --short || true
+
           git push origin "HEAD:${FORK_BRANCH}"
 
           new_sha="$(git rev-parse HEAD)"
@@ -287,7 +295,7 @@ jobs:
           test -x files/etc/init.d/nikkic
           test -f "${core_file}"
 
-          echo "==== Nikki Concord 已进入固件 rootfs 的 文件 ===="
+          echo "==== Nikki Concord 已进入固件 rootfs 的文件 ===="
           find files -maxdepth 5 -type f | sort | sed -n '1,120p'
 
       - name: 生成 .config 并写入固定插件
