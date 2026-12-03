@@ -73,13 +73,13 @@ env:
   CLEAN_PACKAGES: "luci-app-nikki-concord"
 
 jobs:
-  sync-upstream:
-    name: 同步上游并判断是否需要编译
+  build:
+    name: 同步上游并编译纯净 SG350H 固件、发布 Release
     runs-on: ubuntu-24.04
-    outputs:
-      need-build: ${{ steps.sync.outputs.need-build }}
-      version-tag: ${{ steps.sync.outputs.version-tag }}
-      commit-sha: ${{ steps.sync.outputs.commit-sha }}
+    timeout-minutes: 350
+    env:
+      DEVICE: ${{ github.event.inputs.device || 'star_sg350h' }}
+      EXTRA: ${{ github.event.inputs.extra_config || '' }}
     steps:
       - name: 检出 fork 仓库
         uses: actions/checkout@v4
@@ -88,7 +88,7 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 配置上游远程并同步到 fork
+      - name: 合并上游并确定版本号
         id: sync
         shell: bash
         run: |
@@ -103,8 +103,6 @@ jobs:
           fork_sha="$(git rev-parse HEAD)"
           echo "fork_sha=${fork_sha}"
 
-          # 所有触发方式（push / schedule / workflow_dispatch）都先同步上游：
-          # fetch 后用祖先判断上游是否有新提交；有则合并并推回 fork 分支，再编译。
           git fetch upstream "${UPSTREAM_BRANCH}"
           upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
           echo "upstream_sha=${upstream_sha}"
@@ -112,25 +110,16 @@ jobs:
           # fork 自带工作流等自身提交，SHA 不可能与上游完全一致；
           # 改用祖先判断：上游最新提交已在 fork 历史中，说明没有新更新。
           if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
-            echo "need-build=false" >> "$GITHUB_OUTPUT"
-            echo "version-tag=" >> "$GITHUB_OUTPUT"
-            echo "commit-sha=${fork_sha::7}" >> "$GITHUB_OUTPUT"
-            echo "上游没有新提交，本次不编译。"
-            exit 0
+            echo "UPSTREAM_CHANGED=false" >> "$GITHUB_ENV"
+            echo "上游没有新提交，直接编译 fork 当前源码。"
+          else
+            # 合并进当前 runner 工作区供本次编译；不推回 fork master。
+            # 内置 GITHUB_TOKEN（GitHub App）无 workflows 写权限，推回会因
+            # 上游改动 .github/workflows/*.yml 被拒；编译在同一 job 内继续，
+            # 不需要把合并结果持久化到远端分支。
+            git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
+            echo "UPSTREAM_CHANGED=true" >> "$GITHUB_ENV"
           fi
-
-          # fork 保留自身插件配置；这里只把上游合入 fork 分支。
-          # 若上游与 fork 配置冲突，步骤会失败，需要人工到 fork 解决合并冲突。
-          git merge --no-edit "upstream/${UPSTREAM_BRANCH}"
-
-          # 内置 GITHUB_TOKEN（GitHub App）没有 workflows 写权限：上游若改动了
-          # .github/workflows/*.yml，随合并推回会被拒绝。合并后把 workflow 目录
-          # 恢复成 fork 合并前的版本，只同步固件源码（package/target/feeds 等）。
-          merge_head="$(git rev-parse HEAD^1)"
-          git checkout "${merge_head}" -- .github/workflows/ || true
-          git status --short || true
-
-          git push origin "HEAD:${FORK_BRANCH}"
 
           new_sha="$(git rev-parse HEAD)"
           echo "new_sha=${new_sha}"
@@ -148,27 +137,8 @@ jobs:
             next_version="${date_tag}.$((day_index + 1))"
           fi
 
-          echo "need-build=true" >> "$GITHUB_OUTPUT"
-          echo "version-tag=${next_version}" >> "$GITHUB_OUTPUT"
-          echo "commit-sha=${new_sha::7}" >> "$GITHUB_OUTPUT"
-
-  build:
-    name: 编译纯净 SG350H 固件并发布 Release
-    needs: sync-upstream
-    if: needs.sync-upstream.outputs.need-build == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    env:
-      DEVICE: ${{ github.event.inputs.device || 'star_sg350h' }}
-      EXTRA: ${{ github.event.inputs.extra_config || '' }}
-      RELEASE_TAG: ${{ needs.sync-upstream.outputs.version-tag }}
-      COMMIT_SHA: ${{ needs.sync-upstream.outputs.commit-sha }}
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          fetch-tags: true
+          echo "RELEASE_TAG=${next_version}" >> "$GITHUB_ENV"
+          echo "COMMIT_SHA=${new_sha::7}" >> "$GITHUB_ENV"
 
       - name: 释放磁盘空间
         uses: jlumbroso/free-disk-space@main
