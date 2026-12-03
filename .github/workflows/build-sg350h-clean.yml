@@ -37,6 +37,8 @@ env:
   UPSTREAM_REPO: fxfall/ZWRT
   UPSTREAM_BRANCH: master
   FORK_BRANCH: master
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
 
   # Nikki Concord 普通版（非 LightGBM）；APK 解包进固件 rootfs，不走官方 Nikki feed。
   NIKKIC_REPO: user-7392/nikki-concord
@@ -200,10 +202,11 @@ jobs:
           restore-keys: |
             dl-
 
-      - name: 缓存 ccache
-        uses: actions/cache@v4
+      - name: 恢复 ccache 缓存
+        id: ccache-restore
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.ccache
+          path: .ccache
           key: ccache-${{ env.DEVICE }}
           restore-keys: |
             ccache-${{ env.DEVICE }}-
@@ -316,6 +319,18 @@ jobs:
           # 多核并行提速；保留完整构建日志到 build.log，失败时可回溯子包错误。
           make -j"$(nproc)" V=s 2>&1 | tee build.log
 
+      - name: 输出 ccache 统计
+        if: always()
+        shell: bash
+        run: |
+          if [ -x staging_dir/host/bin/ccache ]; then
+            CCACHE_DIR=.ccache staging_dir/host/bin/ccache -s
+          elif command -v ccache >/dev/null 2>&1; then
+            CCACHE_DIR=.ccache ccache -s
+          else
+            echo "未找到 ccache 可执行文件"
+          fi
+
       - name: 上传构建日志
         if: always()
         uses: actions/upload-artifact@v4
@@ -340,6 +355,13 @@ jobs:
           path: out/*
           if-no-files-found: error
           retention-days: 30
+
+      - name: 保存 ccache 缓存
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
 
       - name: 创建并推送版本 tag
         if: success()
