@@ -45,9 +45,10 @@ env:
   # r45 的 Cortex-A53 APK 资产名不带架构后缀；控制信息内 arch 仍为 aarch64_cortex-a53。
   NIKKIC_APK_NAME: luci-app-nikki-concord-0.1.0-r45.apk
 
-  # 纯净固件：不带 Songloft、AdGuardHome、ttyd、WOL、存储文件系统等自定义服务包。
-  # 仅保留 Nikki Concord 运行所需的用户态工具与网络内核模块；Concord APK 解包进 rootfs，不作为 feed 包编译。
+  # 固件组成：上游 fxfall/ZWRT 默认包原样保留 + Nikki Concord，外加截图菜单确认保留的服务包。
+  # Concord APK 解包进 rootfs，不作为 feed 包编译；kmod-npu-tun 由 luci-app-prism Makefile 在 ZTE 平台自动带入。
   SELECTED_PACKAGES: >-
+    luci-base
     rpcd-mod-ucode
     ucode-mod-uci
     ca-bundle
@@ -62,6 +63,12 @@ env:
     kmod-nft-tproxy
     kmod-tun
     kmod-dummy
+    luci-app-prism
+    adguardhome
+    luci-app-adguardhome
+    luci-app-wol
+    etherwake
+    luci-app-ttyd
   CLEAN_PACKAGES: "luci-app-nikki-concord"
 
 jobs:
@@ -330,8 +337,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # 临时串行 + V=s：内核/依赖失败时并行 make 会吞掉 stderr，先拿到失败模块与真实错误行；定位后可恢复多核。
-          make -j1 V=s 2>&1 | tee build.log
+          # 多核并行提速；保留完整构建日志到 build.log，失败时可回溯子包错误。
+          make -j"$(nproc)" V=s 2>&1 | tee build.log
 
       - name: 上传构建日志
         if: always()
