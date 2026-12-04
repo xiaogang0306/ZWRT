@@ -18,7 +18,7 @@ var callStatus = rpc.declare({
 var callAction = rpc.declare({
 	object: 'luci.prism',
 	method: 'action',
-	params: [ 'name' ],
+	params: [ 'name', 'arg', 'proxy' ],
 	expect: { '': {} }
 });
 
@@ -188,10 +188,11 @@ function formatCoreSummaryText(st) {
 function formatGeodataSummaryText(st) {
 	st = st || {};
 	var parts = [
-		'MMDB: ' + (st.geodata_mmdb ? _('已就绪') : _('缺失')),
-		'GeoIP: ' + (st.geodata_geoip ? _('已就绪') : _('缺失')),
-		'GeoSite: ' + (st.geodata_geosite ? _('已就绪') : _('缺失'))
+		'MMDB (geoip.metadb): ' + (st.geodata_mmdb ? _('已就绪') : _('缺失')),
+		'GeoSite: ' + (st.geodata_geosite ? _('已就绪') : _('按需'))
 	];
+	if (st.geodata_geoip)
+		parts.splice(1, 0, 'GeoIP.dat: ' + _('旧版冗余'));
 	if (st.geodata_bytes > 0)
 		parts.push(_('共 ') + formatBytes(st.geodata_bytes));
 	return _('地理规则库状态：') + parts.join(' ｜ ');
@@ -279,27 +280,24 @@ function renderStatusPanel(st) {
 return view.extend({
 	load: function() {
 		return uci.load('prism').then(function() {
-			var activePath = uci.get('prism', 'config', 'active_profile') || '/etc/prism/profiles/default.yaml';
-			return Promise.all([
-				callStatus().catch(function() { return {}; }),
-				loadProfileText(activePath),
-				callLogs(120).catch(function() { return { logs: '' }; }),
-				callDiag().catch(function() { return { diag: '' }; })
-			]);
+			return callStatus().catch(function() { return {}; });
 		});
 	},
 
-	render: function(data) {
-		var latestSt = data[0] || {};
-		var profData = data[1] || {};
-		var logData = data[2] || {};
-		var diagData = data[3] || {};
+	render: function(latestSt) {
+		latestSt = latestSt || {};
+		var activePath = uci.get('prism', 'config', 'active_profile') || '/etc/prism/profiles/default.yaml';
 
 		var statusHost = E('div', {}, [ renderStatusPanel(latestSt) ]);
 		var coreInfoBoxEl = null;
 		var geodataInfoBoxEl = null;
 		var dashBtnEl = null;
+		var profileTaEl = null;
+		var profileDirty = false;
 		var logPreEl = null;
+		var logsLoadedManually = false;
+		var diagPreEl = null;
+		var diagLoadedManually = false;
 		var autoLogRefresh = false;
 		var pollInFlight = false;
 
@@ -350,11 +348,11 @@ return view.extend({
 			uci.set('prism', 'config', 'enabled', valStr);
 		};
 
-		var runAct = function(actName, label) {
+		var runAct = function(actName, label, arg, proxy) {
 			ui.showModal(_('正在执行'), [
 				E('p', { 'class': 'spinning' }, label)
 			]);
-			return callAction(actName).then(function(res) {
+			return callAction(actName, arg || '', proxy || '').then(function(res) {
 				ui.hideModal();
 				if (res && res.ok === false) {
 					ui.addNotification(null, E('p', _('操作失败：') + (res.error || actName)), 'danger');
@@ -364,11 +362,11 @@ return view.extend({
 					else if (actName === 'stop')
 						syncEnabledFlagDom('0');
 					else if (actName === 'download_ui')
-						ui.addNotification(null, E('p', _('本地控制面板 UI 已下载并安装完成。')), 'info');
+						ui.addNotification(null, E('p', _('精简无字体本地控制面板 UI（') + ((res && res.ui_type) || 'metacubexd') + _('）已下载并安装完成。')), 'info');
 					else if (actName === 'update_chnroute')
 						ui.addNotification(null, E('p', _('中国大陆 IPv4 地址库已更新（共 ') + (res.count || 0) + _(' 条）。')), 'info');
 					else if (actName === 'update_geodata')
-						ui.addNotification(null, E('p', _('地理规则库更新完成（成功 ') + (res.updated || 0) + _(' 项') + (res.failed ? _('，未成功：') + res.failed : '') + _('）。')), 'info');
+						ui.addNotification(null, E('p', _('精简地理规则库更新完成（成功 ') + (res.updated || 0) + _(' 项') + (res.failed ? _('，未成功：') + res.failed : '') + _('）。')), 'info');
 				}
 				return refreshStatusNow();
 			}).catch(function(err) {
@@ -416,12 +414,16 @@ return view.extend({
 			}, _('清空 Fake-IP 缓存')),
 			E('button', {
 				'class': 'btn cbi-button cbi-button-neutral',
-				'click': function() { runAct('download_ui', _('正在下载并安装 MetaCubeXD 本地控制面板 UI...')); }
+				'click': function() {
+					var uiSel = document.getElementById('widget.cbid.prism.config.ui_type');
+					var uiType = (uiSel && uiSel.value) ? uiSel.value : (uci.get('prism', 'config', 'ui_type') || 'metacubexd');
+					runAct('download_ui', _('正在下载并安装精简无字体本地控制面板 UI...'), uiType);
+				}
 			}, _('下载面板 UI')),
 			dashBtnEl
 		]);
 
-		var m = new form.Map('prism', _('Prism 棱镜透明分流'),
+		var m = new form.Map('prism', _('Prism'),
 			_('纯 JS + FW4 (nftables) 轻量级透明代理服务：支持核心配置复写、中国大陆流量零损耗直进 NPU 硬件快转表、端口/局域网设备绕过 TUN、32 MiB 预留物理内存持久化及 SEC 硬件密码引擎直连。'));
 
 		var s = m.section(form.NamedSection, 'config', 'main');
@@ -437,7 +439,7 @@ return view.extend({
 
 		/* --- Tab 1: Basic & Hardware Offload --- */
 		var o;
-		o = s.taboption('basic', form.Flag, 'enabled', _('启用 Prism 透明分流'),
+		o = s.taboption('basic', form.Flag, 'enabled', _('启用 Prism'),
 			_('开启后由 procd 守护 Mihomo 核心，并通过独立 inet prism 表与策略路由 2022 接管非直连流量。'));
 		o.rmempty = false;
 
@@ -447,7 +449,7 @@ return view.extend({
 		o.value('direct', _('全局直连 (Direct)'));
 		o.default = 'rule';
 
-		o = s.taboption('basic', form.Flag, 'ipv6', _('启用 IPv6 透明分流与双栈加速'),
+		o = s.taboption('basic', form.Flag, 'ipv6', _('启用 IPv6 双栈加速'),
 			_('开启后同步注入 IPv6 Fake-IP (fc00::/18) 硬件位树与中国大陆 IPv6 聚合直连集。'));
 		o.default = '1';
 
@@ -458,6 +460,17 @@ return view.extend({
 		o = s.taboption('basic', form.Flag, 'use_reserved_mem', _('对接预留物理内存持久化'),
 			_('利用 32 MiB 预留物理内存保存 Fake-IP 映射库 (3 MiB) 与配置快照 (7 MiB)，零闪存磨损且热重启秒恢复。'));
 		o.default = '1';
+
+		o = s.taboption('basic', form.ListValue, 'dataplane_mode', _('数据面加速模式'),
+			_('混合模式将 TCP 流量经 nftables TPROXY 直送核心并触发内核 splice(2) 零拷贝，UDP/QUIC 继续走 prism0 与 NPU 直灌，可显著降低 4K/8K 大流量场景的 CPU 占用。'));
+		o.value('tun', _('纯 TUN + NPU 直灌 (默认)'));
+		o.value('hybrid', _('混合零拷贝 (TCP TPROXY + UDP TUN/NPU 直灌)'));
+		o.default = 'tun';
+
+		o = s.taboption('basic', form.Value, 'tproxy_port', _('TPROXY TCP 监听端口'));
+		o.datatype = 'port';
+		o.default = '7893';
+		o.depends('dataplane_mode', 'hybrid');
 
 		o = s.taboption('basic', form.Value, 'tun_device', _('TUN 虚拟网卡名'));
 		o.default = 'prism0';
@@ -610,9 +623,12 @@ return view.extend({
 						}
 						var targetPath = getActiveProfileInputVal();
 						return loadProfileText(targetPath).then(function(p) {
-							var ta = document.getElementById('prism-yaml-editor');
-							if (ta && p && p.content != null)
+							var ta = profileTaEl || document.getElementById('prism-yaml-editor');
+							if (ta && p && p.content != null) {
+								profileDirty = true;
 								ta.value = p.content;
+								ta.placeholder = '';
+							}
 							ui.addNotification(null, E('p', _('订阅已更新并同步至预留内存保险箱（') + formatBytes(res.bytes || 0) + _('）。')), 'info');
 							return refreshStatusNow();
 						});
@@ -638,9 +654,12 @@ return view.extend({
 							return;
 						}
 						return loadProfileText(targetPath).then(function(p) {
-							var ta = document.getElementById('prism-yaml-editor');
-							if (ta && p && p.content != null)
+							var ta = profileTaEl || document.getElementById('prism-yaml-editor');
+							if (ta && p && p.content != null) {
+								profileDirty = true;
 								ta.value = p.content;
+								ta.placeholder = '';
+							}
 							ui.addNotification(null, E('p', _('本地 YAML 配置已导入至 ') + res.path + (res.reloaded ? _('，并已热重载生效。') : _('。'))), 'info');
 							return refreshStatusNow();
 						});
@@ -662,8 +681,11 @@ return view.extend({
 				'id': 'prism-yaml-editor',
 				'class': 'cbi-input-textarea',
 				'style': 'width:100%;min-height:300px;font-family:monospace;font-size:12px;',
-				'spellcheck': 'false'
-			}, profData.content || '');
+				'spellcheck': 'false',
+				'placeholder': _('正在加载配置文件...'),
+				'input': function() { profileDirty = true; }
+			}, '');
+			profileTaEl = ta;
 
 			var doSaveYaml = function(reloadAfter) {
 				var path = getActiveProfileInputVal();
@@ -735,7 +757,7 @@ return view.extend({
 		o.cfgvalue = function() {
 			var pre = E('pre', {
 				'style': 'max-height:380px;overflow:auto;background:#111827;color:#e5e7eb;padding:10px;border-radius:6px;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all;'
-			}, logData.logs || _('暂无日志'));
+			}, _('正在加载运行日志...'));
 			logPreEl = pre;
 
 			var autoCb = E('input', {
@@ -749,6 +771,7 @@ return view.extend({
 				'class': 'btn cbi-button cbi-button-action',
 				'click': function(ev) {
 					ev.preventDefault();
+					logsLoadedManually = true;
 					callLogs(200).then(function(r) {
 						pre.textContent = (r && r.logs) || _('暂无日志');
 						pre.scrollTop = pre.scrollHeight;
@@ -760,6 +783,7 @@ return view.extend({
 				'class': 'btn cbi-button cbi-button-reset',
 				'click': function(ev) {
 					ev.preventDefault();
+					logsLoadedManually = true;
 					callAction('clear_logs').then(function() {
 						pre.textContent = _('日志已清空（系统 syslog 历史可通过刷新查看）');
 						return refreshStatusNow();
@@ -781,13 +805,15 @@ return view.extend({
 		o.cfgvalue = function() {
 			var diagPre = E('pre', {
 				'style': 'max-height:340px;overflow:auto;background:#0f172a;color:#cbd5e1;padding:10px;border-radius:6px;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all;'
-			}, diagData.diag || _('点击下方按钮拉取诊断快照'));
+			}, _('正在加载诊断快照...'));
+			diagPreEl = diagPre;
 
 			var btnDiag = E('button', {
 				'class': 'btn cbi-button cbi-button-neutral',
 				'style': 'margin-bottom:8px;',
 				'click': function(ev) {
 					ev.preventDefault();
+					diagLoadedManually = true;
 					diagPre.textContent = _('正在采集诊断信息...');
 					callDiag().then(function(r) {
 						diagPre.textContent = (r && r.diag) || _('采集失败');
@@ -873,8 +899,14 @@ return view.extend({
 		optGhChan.default = 'stable';
 
 		var optGhProxy = s.taboption('core', form.Value, 'github_proxy', _('GitHub 加速前缀 (可选)'),
-			_('用于加速下载核心、控制面板 UI 与 GeoIP/GeoSite 数据库（例如 https://gh-proxy.com）。'));
+			_('用于加速下载核心、控制面板 UI 与 geoip.metadb / GeoSite 数据库（例如 https://gh-proxy.com）。'));
 		optGhProxy.optional = true;
+
+		var optUiType = s.taboption('core', form.ListValue, 'ui_type', _('本地控制面板 UI（精简无字体）'),
+			_('默认使用 MetaCubeXD 官方 .tgz 精简包（原生 tar 解压，免 unzip，自动剔除内置字体，占用 <= 3 MiB）；Zashboard 使用无字体版 dist-no-fonts.zip。'));
+		optUiType.value('metacubexd', _('MetaCubeXD（精简无字体 .tgz，免 unzip，推荐）'));
+		optUiType.value('zashboard', _('Zashboard（无字体版 dist-no-fonts.zip）'));
+		optUiType.default = 'metacubexd';
 
 		o = s.taboption('core', form.Value, 'plugin_repo', _('插件更新 GitHub 仓库 (预留接口)'));
 		o.optional = true;
@@ -1038,15 +1070,24 @@ return view.extend({
 				'class': 'btn cbi-button cbi-button-neutral',
 				'click': function(ev) {
 					ev.preventDefault();
-					runAct('update_geodata', _('正在更新 GeoIP-Lite / GeoIP / GeoSite 地理规则数据库...'));
+					runAct('update_geodata', _('正在更新精简地理库 (geoip.metadb，按需更新 GeoSite.dat 并清理旧版 GeoIP.dat)...'));
 				}
-			}, _('更新 GeoIP / GeoSite 库'));
+			}, _('更新精简地理库 (metadb)'));
 
 			var btnUi = E('button', {
 				'class': 'btn cbi-button cbi-button-neutral',
 				'click': function(ev) {
 					ev.preventDefault();
-					runAct('download_ui', _('正在下载并安装 MetaCubeXD 本地控制面板 UI...'));
+					var args = readGhFormArgs();
+					var uiType = 'metacubexd';
+					try {
+						var fvUi = optUiType.formvalue(sid);
+						if (fvUi != null && String(fvUi).trim() !== '')
+							uiType = String(fvUi).trim();
+						else if (optUiType.cfgvalue(sid))
+							uiType = String(optUiType.cfgvalue(sid)).trim();
+					} catch (e) {}
+					runAct('download_ui', _('正在下载并安装精简无字体本地控制面板 UI (') + uiType + ')...', uiType, args.proxy);
 				}
 			}, _('下载本地控制面板 UI'));
 
@@ -1061,6 +1102,29 @@ return view.extend({
 		};
 
 		return m.render().then(function(formEl) {
+			loadProfileText(activePath).then(function(p) {
+				if (profileTaEl && !profileDirty) {
+					profileTaEl.value = (p && p.content) || '';
+					profileTaEl.placeholder = '';
+				}
+			}).catch(function() {
+				if (profileTaEl && !profileDirty)
+					profileTaEl.placeholder = '';
+			});
+			callLogs(120).then(function(r) {
+				if (logPreEl && !logsLoadedManually)
+					logPreEl.textContent = (r && r.logs) || _('暂无日志');
+			}).catch(function() {
+				if (logPreEl && !logsLoadedManually)
+					logPreEl.textContent = _('暂无日志');
+			});
+			callDiag().then(function(r) {
+				if (diagPreEl && !diagLoadedManually)
+					diagPreEl.textContent = (r && r.diag) || _('点击上方按钮拉取诊断快照');
+			}).catch(function() {
+				if (diagPreEl && !diagLoadedManually)
+					diagPreEl.textContent = _('点击上方按钮拉取诊断快照');
+			});
 			return E('div', {}, [ statusHost, actionToolbar, formEl ]);
 		});
 	}

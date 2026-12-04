@@ -6,7 +6,7 @@ if [ "$1" = "list" ]; then
 	cat <<'EOF'
 {
 	"status": {},
-	"action": { "name": "str" },
+	"action": { "name": "str", "arg": "str", "proxy": "str" },
 	"get_profile": { "path": "str" },
 	"save_profile": { "path": "str", "content": "str" },
 	"apply_staged_profile": { "path": "str", "reload": true },
@@ -38,12 +38,27 @@ safe_profile_path() {
 	esac
 }
 
+file_size_bytes() {
+	local f="${1:-}" sz=""
+	[ -f "$f" ] || { printf '0\n'; return 0; }
+	if command -v stat >/dev/null 2>&1; then
+		sz="$(stat -L -c %s -- "$f" 2>/dev/null || true)"
+	fi
+	case "$sz" in
+		''|*[!0-9]*)
+			sz="$(LC_ALL=C ls -Lln -- "$f" 2>/dev/null | awk 'NR == 1 { print $5; exit }' || true)"
+			;;
+	esac
+	case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+	printf '%s\n' "$sz"
+}
+
 read_input_json() {
 	local tmp="/tmp/prism_rpc_in.$$"
 	RPC_INPUT_BYTES=0
 	cat > "$tmp" 2>/dev/null || true
 	if [ -s "$tmp" ]; then
-		RPC_INPUT_BYTES="$(wc -c < "$tmp" 2>/dev/null | tr -d ' ' || echo 0)"
+		RPC_INPUT_BYTES="$(file_size_bytes "$tmp")"
 		json_load_file "$tmp" 2>/dev/null || true
 	fi
 	rm -f "$tmp"
@@ -58,6 +73,8 @@ case "$1" in
 			action)
 				read_input_json
 				json_get_var act name
+				json_get_var act_arg arg
+				json_get_var act_proxy proxy
 				json_cleanup
 				case "$act" in
 					start|restart|reload)
@@ -96,10 +113,17 @@ case "$1" in
 						"$CTL" update-chnroute
 						;;
 					update_geodata)
-						"$CTL" update-geodata
+						case "$act_arg" in
+							all) "$CTL" update-geodata all ;;
+							*) "$CTL" update-geodata ;;
+						esac
 						;;
 					download_ui)
-						"$CTL" download-ui
+						case "$act_arg" in
+							metacubexd|zashboard) ;;
+							*) act_arg="" ;;
+						esac
+						"$CTL" download-ui "$act_arg" "$act_proxy"
 						;;
 					clear_logs)
 						"$CTL" clear-logs
@@ -122,11 +146,8 @@ case "$1" in
 					printf '{"ok":false,"error":"invalid profile path"}\n'
 					exit 0
 				fi
-				"$CTL" prepare >/dev/null 2>&1 || true
-				sz=0
-				if [ -f "$target" ]; then
-					sz="$(wc -c < "$target" 2>/dev/null | tr -d ' ' || echo 0)"
-				fi
+				[ -s "$target" ] || "$CTL" prepare >/dev/null 2>&1 || true
+				sz="$(file_size_bytes "$target")"
 				if [ "${sz:-0}" -gt 98304 ]; then
 					json_init
 					json_add_boolean ok 1
