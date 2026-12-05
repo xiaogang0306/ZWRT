@@ -388,6 +388,7 @@ jobs:
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
@@ -406,10 +407,11 @@ jobs:
           NOTES+=$(print_group "额外打包" ${CLEAN_PACKAGES})
           NOTES+=$(printf '\n## 固件说明\n%s\n%s\n%s\n'             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。"             "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。"             "- Nikki Concord：普通版 ${NIKKIC_VERSION}，APK 解包进 rootfs，不作为源码包编译。")
 
+          REPO="${GITHUB_REPOSITORY}"
           RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
 
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" out/* --clobber
+          if gh release view "${RELEASE_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" out/* --clobber --repo "${REPO}"
           else
-            gh release create "${RELEASE_TAG}" "${RELEASE_ARGS[@]}"
+            gh release create "${RELEASE_TAG}" "${RELEASE_ARGS[@]}" --repo "${REPO}"
           fi
