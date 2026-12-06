@@ -72,6 +72,11 @@ env:
     luci-app-wol
     etherwake
     luci-app-ttyd
+    kmod-fs-ksmbd
+    ksmbd-server
+    ksmbd-tools
+    luci-app-ksmbd
+    ksmbd-hotplug
   CLEAN_PACKAGES: "luci-app-nikki-concord"
 
 jobs:
