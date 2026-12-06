@@ -1,9 +1,68 @@
 'use strict';
 'require view';
 'require form';
+'require rpc';
 'require uci';
 'require ui';
 'require zte-pon.api as api';
+
+var callUciCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ],
+	reject: true
+});
+
+function commitPonAndNetUci() {
+	return uci.changes().then(function(changes) {
+		var pkgs = [];
+		if (changes && Array.isArray(changes.network) && changes.network.length)
+			pkgs.push('network');
+		if (changes && Array.isArray(changes.pon) && changes.pon.length)
+			pkgs.push('pon');
+		return pkgs.reduce(function(p, pkg) {
+			return p.then(function() { return callUciCommit(pkg); });
+		}, Promise.resolve(null));
+	});
+}
+
+function normalizeMacUpper(value) {
+	if (!value)
+		return '';
+	var s = String(value).trim();
+	if (!s)
+		return '';
+	var hex = s.replace(/[:-]/g, '').toUpperCase();
+	if (!/^[0-9A-F]{12}$/.test(hex))
+		return s.toUpperCase();
+	return hex.match(/.{2}/g).join(':');
+}
+
+function findNetDeviceSections(ifname) {
+	var out = [];
+	var secs = uci.sections('network', 'device') || [];
+	for (var i = 0; i < secs.length; i++) {
+		if (secs[i] && secs[i].name === ifname)
+			out.push(secs[i]);
+	}
+	return out;
+}
+
+function findActiveBareIfaceSections(ifname) {
+	var out = [];
+	var secs = uci.sections('network', 'interface') || [];
+	for (var i = 0; i < secs.length; i++) {
+		var s = secs[i];
+		if (!s || !s.proto || s.proto === 'none')
+			continue;
+		if (s.disabled === '1' || s.disabled === 'true' || s.auto === '0' || s.auto === 'false')
+			continue;
+		var dev = s.device || (s.ifname ? String(s.ifname).trim().split(/\s+/)[0] : '');
+		if (dev === ifname)
+			out.push(s);
+	}
+	return out;
+}
 
 function validSn(section_id, value) {
 	if (!value)
@@ -109,7 +168,8 @@ return view.extend({
 				self.loadError = err && err.message ? err.message : String(err);
 				return {};
 			}),
-			uci.load('pon')
+			uci.load('pon'),
+			uci.load('network')
 		]).then(function(res) {
 			if (!uci.get('pon', 'main'))
 				uci.add('pon', 'pon', 'main');
@@ -224,6 +284,10 @@ return view.extend({
 		o.value('epon', _('1G-EPON (1.25G Symmetric)'));
 		o.value('10gepon_asym', _('10G-EPON Asymmetric (10G / 1G)'));
 		o.value('10gepon_sym', _('10G-EPON Symmetric (10G / 10G)'));
+		o.cfgvalue = function(section_id) {
+			var v = form.ListValue.prototype.cfgvalue.apply(this, arguments);
+			return (v === '10gepon' || v === 'xepon') ? '10gepon_asym' : v;
+		};
 		o.default = 'xgpon';
 		o.rmempty = false;
 
@@ -258,10 +322,69 @@ return view.extend({
 		o.rmempty = true;
 
 		o = s.taboption('auth', form.Value, 'macaddr', _('PON MAC Address'),
-			_('Custom ONU MAC address for ISP OLT / EPON / IPoE MAC authentication (e.g. AA:BB:CC:DD:EE:FF). Blank uses factory MAC.'));
+			_('Custom ONU MAC address for ISP OLT / EPON / IPoE MAC authentication (e.g. AA:BB:CC:DD:EE:FF). Stored in /etc/config/network (device %s); blank uses factory MAC.').format(ponName));
 		o.placeholder = fac.mac || 'AA:BB:CC:DD:EE:FF';
 		o.validate = validMac;
 		o.rmempty = true;
+		o.resolvePonDev = function(section_id) {
+			var devOpt = this.map ? this.map.lookupOption('device', section_id) : null;
+			var uiDev = devOpt && devOpt[0] ? devOpt[0].formvalue(section_id) : null;
+			var dev = (uiDev && String(uiDev).trim()) || uci.get('pon', section_id, 'device') || ponName || 'pon';
+			return String(dev).trim() || 'pon';
+		};
+		o.cfgvalue = function(section_id) {
+			var dev = String(uci.get('pon', section_id, 'device') || ponName || 'pon').trim() || 'pon';
+			var devSecs = findNetDeviceSections(dev);
+			for (var i = devSecs.length - 1; i >= 0; i--) {
+				if (devSecs[i].macaddr)
+					return devSecs[i].macaddr;
+			}
+			var ifSecs = findActiveBareIfaceSections(dev);
+			for (var j = ifSecs.length - 1; j >= 0; j--) {
+				if (ifSecs[j].macaddr)
+					return ifSecs[j].macaddr;
+			}
+			return uci.get('pon', section_id, 'macaddr') || uci.get('pon', section_id, 'pon_mac') || '';
+		};
+		o.write = function(section_id, formvalue) {
+			var dev = this.resolvePonDev(section_id);
+			var mac = normalizeMacUpper(formvalue);
+			var devSecs = findNetDeviceSections(dev);
+			var sid;
+			if (devSecs.length > 0) {
+				for (var i = 0; i < devSecs.length - 1; i++)
+					uci.unset('network', devSecs[i]['.name'], 'macaddr');
+				sid = devSecs[devSecs.length - 1]['.name'];
+			} else {
+				sid = uci.add('network', 'device');
+				uci.set('network', sid, 'name', dev);
+			}
+			uci.set('network', sid, 'macaddr', mac);
+			var ifSecs = findActiveBareIfaceSections(dev);
+			for (var j = 0; j < ifSecs.length; j++) {
+				if (ifSecs[j].macaddr)
+					uci.unset('network', ifSecs[j]['.name'], 'macaddr');
+			}
+			uci.unset('pon', section_id, 'macaddr');
+			uci.unset('pon', section_id, 'pon_mac');
+		};
+		o.remove = function(section_id) {
+			var dev = this.resolvePonDev(section_id);
+			var oldDev = String(uci.get('pon', section_id, 'device') || ponName || 'pon').trim() || 'pon';
+			var names = (dev === oldDev) ? [ dev ] : [ dev, oldDev ];
+			for (var n = 0; n < names.length; n++) {
+				var devSecs = findNetDeviceSections(names[n]);
+				for (var i = 0; i < devSecs.length; i++)
+					uci.unset('network', devSecs[i]['.name'], 'macaddr');
+				var ifSecs = findActiveBareIfaceSections(names[n]);
+				for (var j = 0; j < ifSecs.length; j++) {
+					if (ifSecs[j].macaddr)
+						uci.unset('network', ifSecs[j]['.name'], 'macaddr');
+				}
+			}
+			uci.unset('pon', section_id, 'macaddr');
+			uci.unset('pon', section_id, 'pon_mac');
+		};
 
 		o = s.taboption('auth', form.Value, 'loid', _('LOID (Logical ONU ID)'),
 			_('ISP Logical ONU Identifier for OMCI ME 256 / CTC OAM authentication (max 24 chars).'));
@@ -343,6 +466,12 @@ return view.extend({
 		o.validate = validHex6;
 		o.rmempty = true;
 
+		o = s.taboption('identity', form.Value, 'onu_model', _('EPON Short Model (c7/0001)'),
+			_('Optional 4-byte ONU_Model reported in CTC Extended OAM c7/0001 (e.g. 769E for TEWA-769E). Blank uses the first 4 bytes of Equipment ID; CTC 3.0 always reports full Equipment ID in Extended_Model.'));
+		o.datatype = 'maxlength(4)';
+		o.placeholder = '769E';
+		o.rmempty = true;
+
 		/* Tab 4: Security & Channel */
 		o = s.taboption('advanced', form.Flag, 'disable_enhanced_security', _('Disable Enhanced Security (ME 332)'),
 			_('Only enable for legacy OLTs that fail OMCI Enhanced Security Control handshake.'));
@@ -393,7 +522,12 @@ return view.extend({
 
 	handleSaveApply: function(ev, mode) {
 		return this.handleSave(ev).then(function() {
-			return uci.apply();
+			/*
+			 * Commit changed 'network' (PON device MAC) and 'pon' packages via
+			 * ubus uci.commit instead of uci.apply() to avoid rpcd's 90s rollback
+			 * timer and duplicate ucitrack reload races.
+			 */
+			return commitPonAndNetUci();
 		}).then(function() {
 			return ui.changes.init();
 		}).then(function() {
