@@ -74,9 +74,10 @@ env:
     luci-app-ttyd
     kmod-fs-ksmbd
     ksmbd-server
-    ksmbd-tools
     luci-app-ksmbd
     ksmbd-hotplug
+    openlist
+    luci-app-openlist
   CLEAN_PACKAGES: "luci-app-nikki-concord"
 
 jobs:
@@ -347,16 +348,26 @@ jobs:
 
       - name: 收集固件
         if: success()
+        shell: bash
+        env:
+          DEVICE: ${{ env.DEVICE }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: |
+          set -euo pipefail
           mkdir -p out
-          find bin/targets/zte/zx279133 -maxdepth 1 -type f             \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" \)             -exec cp -vt out {} +
+          # 固件重命名为 机型_tag_原名，便于多次下载后区分版本；sha256sums 一并加前缀。
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f \
+            \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" \) | while read -r src; do
+            base="$(basename "${src}")"
+            cp -v "${src}" "out/${DEVICE}_${RELEASE_TAG}_${base}"
+          done
           ls -lh out
 
       - name: 上传固件 Artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-zte-clean-${{ env.DEVICE }}
+          name: immortalwrt-zte-clean-${{ env.DEVICE }}-${{ env.RELEASE_TAG }}
           path: out/*
           if-no-files-found: error
           retention-days: 30
@@ -398,22 +409,38 @@ jobs:
         run: |
           set -euo pipefail
 
-          print_group() {
-            local title="$1"
-            shift
-            printf '\n### %s\n' "$title"
-            local pkg
-            for pkg in "$@"; do
-              printf -- '- `%s`\n' "$pkg"
-            done
-          }
+          # 备注仅列 fork 相对上游额外勾选/打包的内容；上游默认的 PON、NPU 转发、SQM、防火墙与基础 LuCI 不重复罗列。
+          {{
+            echo "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE} clean image."
+            echo "基于上游 fxfall/ZWRT（ImmortalWrt 7.3）纯净镜像，以下为本 fork 额外勾选/打包的内容。"
+            echo
+            echo "## 额外打包"
+            echo
+            echo "### 去广告"
+            echo "- adguardhome / luci-app-adguardhome — AdGuardHome"
+            echo
+            echo "### 实用功能"
+            echo "- luci-app-wol / etherwake — 局域网唤醒（WOL）"
+            echo "- luci-app-ttyd — 网页终端"
+            echo
+            echo "### 文件列表（OpenList）"
+            echo "- openlist / luci-app-openlist — 多存储文件列表与 WebDAV"
+            echo
+            echo "### SMB3 文件共享（ksmbd）"
+            echo "- kmod-fs-ksmbd / ksmbd-server / luci-app-ksmbd / ksmbd-hotplug"
+            echo
+            echo "### Nikki Concord"
+            echo "- luci-app-nikki-concord（普通版 ${NIKKIC_VERSION}，APK 解包进 rootfs，不作为源码包编译）"
+            echo
+            echo "## 固件说明"
+            echo "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。"
+            echo "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。"
+          } > /tmp/notes.md
 
-          NOTES=$(printf '%s\n'             "Build run #${GITHUB_RUN_NUMBER} (${COMMIT_SHA}) for ${DEVICE} clean image." "")
-          NOTES+=$(print_group "额外打包" ${CLEAN_PACKAGES})
-          NOTES+=$(printf '\n## 固件说明\n%s\n%s\n%s\n'             "- sysupgrade 包：已经运行 OpenWrt/ImmortalWrt 体系固件的设备升级使用。"             "- initramfs.itb：首次安装或救砖使用，常规升级不要刷。"             "- Nikki Concord：普通版 ${NIKKIC_VERSION}，APK 解包进 rootfs，不作为源码包编译。")
+          NOTES="$(cat /tmp/notes.md)"
 
           REPO="${GITHUB_REPOSITORY}"
-          RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "$NOTES")
+          RELEASE_ARGS=(out/* --title "${RELEASE_TAG}" --notes "${NOTES}")
 
           if gh release view "${RELEASE_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" out/* --clobber --repo "${REPO}"
