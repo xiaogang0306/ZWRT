@@ -49,6 +49,8 @@ env:
 
   # 固件组成：上游 fxfall/ZWRT 默认包原样保留 + Nikki Concord，外加截图菜单确认保留的服务包。
   # Concord APK 解包进 rootfs，不作为 feed 包编译；kmod-npu-tun 由 luci-app-prism Makefile 在 ZTE 平台自动带入。
+  # 夸克网盘 WebDAV 只编译 LuCI 面板与中文翻译；后端 quarkdrive-webdav 依赖 rust/host，
+  # 为避免 Actions 触发 Rust 编译，不选后端，以后外置兼容二进制装回即可。
   SELECTED_PACKAGES: >-
     luci
     luci-base
@@ -77,6 +79,8 @@ env:
     ksmbd-server
     luci-app-ksmbd
     ksmbd-hotplug
+    luci-app-quarkdrive-webdav
+    luci-i18n-quarkdrive-webdav-zh-cn
   CLEAN_PACKAGES: "luci-app-nikki-concord"
 
 jobs:
@@ -194,7 +198,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          FEEDS=()
+          FEEDS=(
+            'src-git quarkdrive https://github.com/altman08/luci-app-quarkdrive-webdav.git;main'
+          )
           for feed in "${FEEDS[@]}"; do
             grep -Fqx "$feed" feeds.conf.default || echo "$feed" >> feeds.conf.default
           done
@@ -427,6 +433,9 @@ jobs:
             echo
             echo "### SMB3 文件共享（ksmbd）"
             echo "- kmod-fs-ksmbd / ksmbd-server / luci-app-ksmbd / ksmbd-hotplug"
+            echo
+            echo "### 夸克网盘 WebDAV（仅面板）"
+            echo "- luci-app-quarkdrive-webdav / luci-i18n-quarkdrive-webdav-zh-cn — LuCI 面板与中文翻译；Rust 后端不打包，外置二进制装回即可"
             echo
             echo "### Nikki Concord"
             echo "- luci-app-nikki-concord（普通版 ${NIKKIC_VERSION}，APK 解包进 rootfs，不作为源码包编译）"
